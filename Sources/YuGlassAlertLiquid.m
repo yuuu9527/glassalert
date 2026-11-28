@@ -23,6 +23,7 @@ static const void *kYGLBezelKey      = &kYGLBezelKey;
 static const void *kYGLSpecularKey   = &kYGLSpecularKey;
 static const void *kYGLCoolFringeKey = &kYGLCoolFringeKey;
 static const void *kYGLWarmFringeKey = &kYGLWarmFringeKey;
+static const void *kYGLDecorationOffKey = &kYGLDecorationOffKey;
 
 static void YGLFreeBitmap(void *info, const void *data, size_t size) {
     free((void *)data);
@@ -114,6 +115,10 @@ static CGImageRef YGLCreateSpecularImage(CGSize pxSize, CGFloat radiusPx, CGFloa
     return image;
 }
 
+CGImageRef YuGlassAlertCreateSpecularRim(CGSize pxSize, CGFloat radiusPx, CGFloat gain) {
+    return YGLCreateSpecularImage(pxSize, radiusPx, kYGLSpecularThickness, gain);
+}
+
 // ---- Bezel ring path (even-odd fill) ----
 
 static UIBezierPath *YGLRingPath(CGRect rect, CGFloat radius, CGFloat inset) {
@@ -157,8 +162,30 @@ static CGImageRef YGLCachedSpecular(CGSize size, CGFloat radius, CGFloat scale) 
 
 // ---- Public decoration ----
 
+static void YGLRemoveDecoration(UIView *view) {
+    CALayer *container = objc_getAssociatedObject(view, &kYGLContainerKey);
+    [container removeFromSuperlayer];
+    objc_setAssociatedObject(view, &kYGLContainerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &kYGLBezelKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &kYGLSpecularKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &kYGLCoolFringeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(view, &kYGLWarmFringeKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+void YuGlassAlertSuppressDecoration(UIView *view) {
+    if (view == nil) return;
+    objc_setAssociatedObject(view, &kYGLDecorationOffKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    YGLRemoveDecoration(view);
+}
+
+void YuGlassAlertResumeDecoration(UIView *view) {
+    if (view == nil) return;
+    objc_setAssociatedObject(view, &kYGLDecorationOffKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 void YuGlassAlertDecorateView(UIView *view) {
     if (view == nil || view.window == nil) return;
+    if (objc_getAssociatedObject(view, &kYGLDecorationOffKey) != nil) return;
 
     CGSize size = view.bounds.size;
     if (size.width < 60.0 || size.height < 40.0) return;

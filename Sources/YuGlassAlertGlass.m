@@ -1,6 +1,7 @@
 #import "YuGlassAlertGlass.h"
 #import "YuGlassAlertConfig.h"
 #import "YuGlassAlertMetal.h"
+#import "YuGlassAlertLiquid.h"
 #import <QuartzCore/QuartzCore.h>
 #import <CoreImage/CoreImage.h>
 #import <objc/runtime.h>
@@ -182,63 +183,81 @@ static BOOL YGLRenderGlass(CGImageRef snapshot, CGSize pxSize, CGFloat radiusPx,
 
 #pragma mark - Official background neutralising
 
+static BOOL YGLViewHasContent(UIView *view) {
+    // Never hide something that draws the alert's text or buttons.
+    if ([view isKindOfClass:[UILabel class]] || [view isKindOfClass:[UIButton class]] ||
+        [view isKindOfClass:[UITextView class]] || [view isKindOfClass:[UITextField class]]) {
+        return YES;
+    }
+    NSString *name = NSStringFromClass([view class]);
+    if ([name containsString:@"ActionView"] || [name containsString:@"Label"]) return YES;
+    for (UIView *sub in view.subviews) {
+        if (YGLViewHasContent(sub)) return YES;
+    }
+    return NO;
+}
+
+static BOOL YGLViewIsMaterial(UIView *view) {
+    if ([view isKindOfClass:[UIVisualEffectView class]]) return YES;
+    NSString *name = NSStringFromClass([view class]);
+    for (NSString *key in @[ @"Background", @"Glass", @"Blur", @"Material",
+                             @"Backdrop", @"Vibrant", @"Dimming", @"Effect" ]) {
+        if ([name containsString:key]) return YES;
+    }
+    return NO;
+}
+
+static BOOL YGLViewCoversCard(UIView *view, UIView *card) {
+    if (view == card) return NO;
+    CGRect rect = [view convertRect:view.bounds toView:card];
+    return CGRectGetWidth(rect) >= CGRectGetWidth(card.bounds) - 3.0 &&
+           CGRectGetHeight(rect) >= CGRectGetHeight(card.bounds) - 3.0;
+}
+
+// Hides the system alert's own panel, wherever UIKit put it on this iOS
+// version, and leaves the text and buttons alone.
 static void YGLHideOfficialBackground(UIView *card) {
     if (objc_getAssociatedObject(card, &kYGLHiddenBackgroundKey) != nil) return;
 
     card.backgroundColor = [UIColor clearColor];
 
-    id background = nil;
-    @try {
-        background = [card valueForKey:@"_backgroundView"];
-    } @catch (NSException *e) {
-        background = nil;
-    }
-    if ([background isKindOfClass:[UIView class]]) {
-        UIView *candidate = (UIView *)background;
-        NSString *name = NSStringFromClass([candidate class]);
-        BOOL looksLikeBackground = [candidate isKindOfClass:[UIVisualEffectView class]] ||
-                                   [name containsString:@"Background"] ||
-                                   [name containsString:@"Glass"] ||
-                                   [name containsString:@"Blur"] ||
-                                   [name containsString:@"Material"] ||
-                                   [name containsString:@"Backdrop"];
-        BOOL coversCard = CGRectGetWidth(candidate.bounds) >= CGRectGetWidth(card.bounds) - 2.0 &&
-                          CGRectGetHeight(candidate.bounds) >= CGRectGetHeight(card.bounds) - 2.0;
-        if (looksLikeBackground || (coversCard && ![candidate isKindOfClass:[UIScrollView class]])) {
-            candidate.hidden = YES;
-            objc_setAssociatedObject(card, &kYGLHiddenBackgroundKey, candidate,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            return;
+    NSMutableArray<UIView *> *hidden = [NSMutableArray array];
+
+    for (NSString *key in @[ @"_backgroundView", @"_dimmingView", @"_effectView",
+                             @"_visualEffectView", @"_backdropView", @"backdropView" ]) {
+        id value = nil;
+        @try {
+            value = [card valueForKey:key];
+        } @catch (NSException *exception) {
+            value = nil;
+        }
+        if ([value isKindOfClass:[UIView class]] && ![hidden containsObject:value] &&
+            !YGLViewHasContent((UIView *)value)) {
+            [hidden addObject:(UIView *)value];
         }
     }
 
-    // Fallback: the material view that covers the card.
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:card];
     NSUInteger guard = 0;
-    UIView *match = nil;
-    while (queue.count > 0 && guard++ < 500 && match == nil) {
-        UIView *v = queue.firstObject;
+    while (queue.count > 0 && guard++ < 2000) {
+        UIView *view = queue.firstObject;
         [queue removeObjectAtIndex:0];
-        for (UIView *sub in v.subviews) {
-            if ([sub isKindOfClass:[UIScrollView class]]) continue;
-            NSString *name = NSStringFromClass([sub class]);
-            BOOL covers = CGRectGetWidth(sub.bounds) >= CGRectGetWidth(card.bounds) - 2.0 &&
-                          CGRectGetHeight(sub.bounds) >= CGRectGetHeight(card.bounds) - 2.0;
-            if (covers && ([sub isKindOfClass:[UIVisualEffectView class]] ||
-                           [name containsString:@"Background"] ||
-                           [name containsString:@"Glass"] ||
-                           [name containsString:@"Blur"])) {
-                match = sub;
-                break;
+        for (UIView *sub in view.subviews) {
+            if (YGLViewHasContent(sub)) {
+                [queue addObject:sub];
+                continue;
+            }
+            if (YGLViewIsMaterial(sub) || YGLViewCoversCard(sub, card)) {
+                if (![hidden containsObject:sub]) [hidden addObject:sub];
+                continue;
             }
             [queue addObject:sub];
         }
     }
-    if (match != nil) {
-        match.hidden = YES;
-        objc_setAssociatedObject(card, &kYGLHiddenBackgroundKey, match,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
+
+    for (UIView *view in hidden) view.hidden = YES;
+    objc_setAssociatedObject(card, &kYGLHiddenBackgroundKey, hidden,
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 #pragma mark - Sanity guard
@@ -275,8 +294,12 @@ void YuGlassAlertTeardownGlass(UIView *view) {
     objc_setAssociatedObject(view, &kYGLGlassStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(view, &kYGLGlassPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
-    UIView *hidden = objc_getAssociatedObject(view, &kYGLHiddenBackgroundKey);
-    hidden.hidden = NO;
+    id hidden = objc_getAssociatedObject(view, &kYGLHiddenBackgroundKey);
+    if ([hidden isKindOfClass:[NSArray class]]) {
+        for (UIView *candidate in (NSArray *)hidden) candidate.hidden = NO;
+    } else if ([hidden isKindOfClass:[UIView class]]) {
+        ((UIView *)hidden).hidden = NO;
+    }
     objc_setAssociatedObject(view, &kYGLHiddenBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -389,7 +412,9 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
                 CGImageRelease(body);
 
                 if (usedMetal) {
-                    // The shader already drew refraction, rim and face tint.
+                    // The shader already drew refraction, rim and face tint; the
+                    // Core Animation rim would only fight it.
+                    YuGlassAlertSuppressDecoration(c);
                     CALayer *staleRefraction = objc_getAssociatedObject(c, &kYGLRefractionLayerKey);
                     staleRefraction.contents = nil;
                     CALayer *staleScrim = objc_getAssociatedObject(c, &kYGLScrimLayerKey);
@@ -397,6 +422,7 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
                     if (refraction != NULL) CGImageRelease(refraction);
                 }
                 if (usedMetal == NO) {
+                YuGlassAlertResumeDecoration(c);
                 CALayer *refractionLayer = objc_getAssociatedObject(c, &kYGLRefractionLayerKey);
                 if (refractionLayer == nil) {
                     refractionLayer = [CALayer layer];
