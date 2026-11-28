@@ -184,7 +184,7 @@ static BOOL YGLRenderGlass(CGImageRef snapshot, CGSize pxSize, CGFloat radiusPx,
 #pragma mark - Official background neutralising
 
 static BOOL YGLViewHasContent(UIView *view) {
-    // Never hide something that draws the alert's text or buttons.
+    // Text or buttons: the alert must keep showing these.
     if ([view isKindOfClass:[UILabel class]] || [view isKindOfClass:[UIButton class]] ||
         [view isKindOfClass:[UITextView class]] || [view isKindOfClass:[UITextField class]]) {
         return YES;
@@ -214,14 +214,19 @@ static BOOL YGLViewCoversCard(UIView *view, UIView *card) {
            CGRectGetHeight(rect) >= CGRectGetHeight(card.bounds) - 3.0;
 }
 
-// Hides the system alert's own panel, wherever UIKit put it on this iOS
-// version, and leaves the text and buttons alone.
-static void YGLHideOfficialBackground(UIView *card) {
-    if (objc_getAssociatedObject(card, &kYGLHiddenBackgroundKey) != nil) return;
+// Nothing about the system panel is predictable across iOS builds, so stop
+// guessing which view paints it: lift the glass above every layer of the card,
+// lift the text and buttons above the glass, and wipe whatever paint is left
+// underneath (background colours, Core Animation backdrop filters).
+static void YGLMountGlassAbovePanel(UIView *card, CALayer *container) {
+    if (container == nil) return;
 
-    card.backgroundColor = [UIColor clearColor];
+    container.zPosition = 400.0;
+    if (card.layer.backgroundFilters.count > 0) card.layer.backgroundFilters = nil;
 
     NSMutableArray<UIView *> *hidden = [NSMutableArray array];
+    NSMutableDictionary *savedColours = [NSMutableDictionary dictionary];
+    NSMutableDictionary *savedEffects = [NSMutableDictionary dictionary];
 
     for (NSString *key in @[ @"_backgroundView", @"_dimmingView", @"_effectView",
                              @"_visualEffectView", @"_backdropView", @"backdropView" ]) {
@@ -243,20 +248,48 @@ static void YGLHideOfficialBackground(UIView *card) {
         UIView *view = queue.firstObject;
         [queue removeObjectAtIndex:0];
         for (UIView *sub in view.subviews) {
-            if (YGLViewHasContent(sub)) {
-                [queue addObject:sub];
-                continue;
+            // A blur the alert carries itself (even around the content) goes first.
+            if ([sub isKindOfClass:[UIVisualEffectView class]]) {
+                UIVisualEffectView *effectView = (UIVisualEffectView *)sub;
+                if (effectView.effect != nil) {
+                    savedEffects[[NSValue valueWithNonretainedObject:sub]] = effectView.effect;
+                    effectView.effect = nil;
+                }
             }
-            if (YGLViewIsMaterial(sub) || YGLViewCoversCard(sub, card)) {
+
+            const BOOL hasContent = YGLViewHasContent(sub);
+            const BOOL covers = YGLViewCoversCard(sub, card);
+
+            if (!hasContent && (YGLViewIsMaterial(sub) || covers)) {
                 if (![hidden containsObject:sub]) [hidden addObject:sub];
                 continue;
             }
+
+            // Anything that paints over the glass loses its paint, but keeps
+            // its children: that is where the titles and buttons live.
+            CGColorRef colour = sub.layer.backgroundColor;
+            if (colour != NULL && CGColorGetAlpha(colour) > 0.05) {
+                savedColours[[NSValue valueWithNonretainedObject:sub]] =
+                    [UIColor colorWithCGColor:colour];
+                sub.layer.backgroundColor = [UIColor clearColor].CGColor;
+            }
+            if (sub.layer.backgroundFilters.count > 0) sub.layer.backgroundFilters = nil;
+
             [queue addObject:sub];
         }
     }
 
     for (UIView *view in hidden) view.hidden = YES;
-    objc_setAssociatedObject(card, &kYGLHiddenBackgroundKey, hidden,
+
+    // The card's own direct children carry the content; put every one of them
+    // above the glass (hit testing still goes by subview order).
+    for (UIView *sub in card.subviews) {
+        if (sub.hidden) continue;
+        sub.layer.zPosition = 500.0;
+    }
+
+    NSDictionary *state = @{ @"hidden": hidden, @"colours": savedColours, @"effects": savedEffects };
+    objc_setAssociatedObject(card, &kYGLHiddenBackgroundKey, state,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -295,7 +328,18 @@ void YuGlassAlertTeardownGlass(UIView *view) {
     objc_setAssociatedObject(view, &kYGLGlassPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     id hidden = objc_getAssociatedObject(view, &kYGLHiddenBackgroundKey);
-    if ([hidden isKindOfClass:[NSArray class]]) {
+    if ([hidden isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *state = (NSDictionary *)hidden;
+        for (UIView *candidate in state[@"hidden"]) candidate.hidden = NO;
+        [(NSDictionary *)state[@"colours"] enumerateKeysAndObjectsUsingBlock:^(NSValue *key, UIColor *colour, BOOL *stop) {
+            UIView *candidate = (UIView *)[key nonretainedObjectValue];
+            candidate.layer.backgroundColor = colour.CGColor;
+        }];
+        [(NSDictionary *)state[@"effects"] enumerateKeysAndObjectsUsingBlock:^(NSValue *key, UIVisualEffect *effect, BOOL *stop) {
+            UIView *candidate = (UIView *)[key nonretainedObjectValue];
+            if ([candidate isKindOfClass:[UIVisualEffectView class]]) ((UIVisualEffectView *)candidate).effect = effect;
+        }];
+    } else if ([hidden isKindOfClass:[NSArray class]]) {
         for (UIView *candidate in (NSArray *)hidden) candidate.hidden = NO;
     } else if ([hidden isKindOfClass:[UIView class]]) {
         ((UIView *)hidden).hidden = NO;
@@ -384,11 +428,11 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
                 if (container == nil) {
                     container = [CALayer layer];
                     container.masksToBounds = YES;
-                    container.zPosition = -100.0;
+                    container.zPosition = 400.0;
                     objc_setAssociatedObject(c, &kYGLBackdropContainerKey, container,
                                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                     [c.layer insertSublayer:container atIndex:0];
-                    YGLHideOfficialBackground(c);
+                    YGLMountGlassAbovePanel(c, container);
                 }
 
                 [CATransaction begin];
