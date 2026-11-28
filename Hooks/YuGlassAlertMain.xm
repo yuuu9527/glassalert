@@ -60,8 +60,7 @@ static void yu_glassalert_dump(UIView *v) {
                 NSStringFromClass([(id)c.secondItem class]), (long)c.secondAttribute];
         }
     }
-    [s appendFormat:@"\n-- recursiveDescription --\n%@\n",
-        [v performSelector:NSSelectorFromString(@"recursiveDescription")]];
+    [s appendFormat:@"\n-- recursiveDescription --\n%@\n", [v recursiveDescription]];
 
     [s writeToFile:@"/var/mobile/Library/Preferences/com.yu.glassalert.diag.txt"
         atomically:YES encoding:NSUTF8StringEncoding error:nil];

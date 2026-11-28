@@ -6,3 +6,7 @@
 // It is a plain UIView subclass, so we only need a class name for %hook.
 @interface _UIAlertControllerView : UIView
 @end
+
+@interface UIView (YuGlassAlertPrivate)
+- (NSString *)recursiveDescription;
+@end
