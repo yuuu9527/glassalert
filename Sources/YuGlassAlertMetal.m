@@ -257,7 +257,6 @@ CGImageRef YuGlassAlertMetalRenderGlass(CGImageRef snapshot, CGSize ptSize, CGFl
     const float h = (float)ptSize.height;
     const float s = w < h ? w : h;
     const float t = satf((s - 48.f) / 112.f);
-    const float uu = satf((s - 64.f) / 96.f);
 
     YGLUniforms uni;
     memset(&uni, 0, sizeof(uni));
