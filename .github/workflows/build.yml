@@ -31,6 +31,14 @@ jobs:
           test -d "$THEOS/sdks/iPhoneOS16.5.sdk/System/Library/Frameworks"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
 
+      - name: Verify the Metal shader compiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun -sdk iphoneos metal -std=ios-metal2.3 -c Sources/YuGlassAlert.metal -o "$RUNNER_TEMP/glass.air"
+          xcrun -sdk iphoneos metallib "$RUNNER_TEMP/glass.air" -o "$RUNNER_TEMP/glass.metallib"
+          ls -l "$RUNNER_TEMP/glass.metallib"
+
       - name: Build roothide deb
         shell: bash
         run: sh build.sh roothide

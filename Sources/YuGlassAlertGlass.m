@@ -1,5 +1,6 @@
 #import "YuGlassAlertGlass.h"
 #import "YuGlassAlertConfig.h"
+#import "YuGlassAlertMetal.h"
 #import <QuartzCore/QuartzCore.h>
 #import <CoreImage/CoreImage.h>
 #import <objc/runtime.h>
@@ -315,21 +316,33 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
                          cardSize.width, cardSize.height, cardScale];
         if ([objc_getAssociatedObject(card, &kYGLGlassStateKey) isEqualToString:key]) return;
 
-        const CGFloat snapshotScale = 2.0;
+        // Metal keeps 0.25 px per point of backdrop (Glassify's backdropScale), so
+        // the blur pyramid matches the calibration; Core Image needs a sharper one.
+        const int metalState = YuGlassAlertMetalState();
+        const CGFloat snapshotScale = metalState > 0 ? MAX(1.0, cardScale * 0.25)
+                                     : (metalState < 0 ? 2.0 : 1.5);
         UIImage *snapshot = YGLSnapshotBehindCard(card, snapshotScale);
         if (snapshot == nil || !YGLImageHasContent(snapshot.CGImage)) return;
         CGImageRetain(snapshot.CGImage);
 
         const CGFloat radius = YuGlassAlertCardRadius(cardSize);
         CGSize pxSize = CGSizeMake(cardSize.width * snapshotScale, cardSize.height * snapshotScale);
+        const BOOL isDark = (card.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
 
-        // CoreImage work is CPU heavy; keep it off the main thread.
+        // Rendering is GPU/CPU heavy; keep it off the main thread.
+        __block BOOL usedMetal = NO;
         CGImageRef snapshotRef = snapshot.CGImage;
         __weak UIView *weakCard = card;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             CGImageRef body = NULL, refraction = NULL;
-            YGLRenderGlass(snapshotRef, pxSize, radius * snapshotScale, snapshotScale,
-                           &body, &refraction);
+            if (metalState >= 0) {
+                body = YuGlassAlertMetalRenderGlass(snapshotRef, cardSize, radius, cardScale, isDark);
+                usedMetal = (body != NULL);
+            }
+            if (usedMetal == NO) {
+                YGLRenderGlass(snapshotRef, pxSize, radius * snapshotScale, snapshotScale,
+                               &body, &refraction);
+            }
             CGImageRelease(snapshotRef);
 
             if (body == NULL) {
@@ -372,9 +385,18 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
                 }
                 imageLayer.frame = container.bounds;
                 imageLayer.contents = (__bridge id)body;
-                imageLayer.contentsScale = snapshotScale;
+                imageLayer.contentsScale = usedMetal ? cardScale : snapshotScale;
                 CGImageRelease(body);
 
+                if (usedMetal) {
+                    // The shader already drew refraction, rim and face tint.
+                    CALayer *staleRefraction = objc_getAssociatedObject(c, &kYGLRefractionLayerKey);
+                    staleRefraction.contents = nil;
+                    CALayer *staleScrim = objc_getAssociatedObject(c, &kYGLScrimLayerKey);
+                    staleScrim.backgroundColor = [UIColor clearColor].CGColor;
+                    if (refraction != NULL) CGImageRelease(refraction);
+                }
+                if (usedMetal == NO) {
                 CALayer *refractionLayer = objc_getAssociatedObject(c, &kYGLRefractionLayerKey);
                 if (refractionLayer == nil) {
                     refractionLayer = [CALayer layer];
@@ -414,6 +436,7 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
                 }
                 scrim.backgroundColor = veil.CGColor;
                 scrim.frame = container.bounds;
+                }
 
                 [CATransaction commit];
 
