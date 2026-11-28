@@ -3,6 +3,7 @@
 
 #import "YuGlassAlertConfig.h"
 #import "YuGlassAlertLiquid.h"
+#import "YuGlassAlertGlass.h"
 
 // Runtime swizzling of the private alert card view (no Logos dependency).
 // The decoration itself lives in Sources/YuGlassAlertLiquid.m.
@@ -15,11 +16,13 @@ static YGLVoidMethod gOrigDidMoveToWindow = NULL;
 static void YGLReplacementLayoutSubviews(id self, SEL _cmd) {
     if (gOrigLayoutSubviews) gOrigLayoutSubviews(self, _cmd);
     YuGlassAlertDecorateView((UIView *)self);
+    YuGlassAlertApplyGlassBackdrop((UIView *)self);
 }
 
 static void YGLReplacementDidMoveToWindow(id self, SEL _cmd) {
     if (gOrigDidMoveToWindow) gOrigDidMoveToWindow(self, _cmd);
     YuGlassAlertDecorateView((UIView *)self);
+    YuGlassAlertApplyGlassBackdrop((UIView *)self);
 }
 
 // Adds an override on this class only when it does not implement the method

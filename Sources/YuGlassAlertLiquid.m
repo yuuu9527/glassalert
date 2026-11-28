@@ -28,6 +28,10 @@ static void YGLFreeBitmap(void *info, const void *data, size_t size) {
     free((void *)data);
 }
 
+CGFloat YuGlassAlertCardRadius(CGSize size) {
+    return MIN(kYGLMaxRadius, size.width * 0.13);
+}
+
 // ---- Specular rim bitmap (port of calculateSpecularHighlight) ----
 
 static CGImageRef YGLCreateSpecularImage(CGSize pxSize, CGFloat radiusPx, CGFloat thicknessPx, CGFloat gain) {
@@ -168,7 +172,7 @@ void YuGlassAlertDecorateView(UIView *view) {
         return;
     }
 
-    const CGFloat radius = MIN(kYGLMaxRadius, size.width * 0.13);
+    const CGFloat radius = YuGlassAlertCardRadius(size);
     const CGFloat scale = MAX(1.0, view.window.screen.scale);
 
     host.cornerRadius = radius;
