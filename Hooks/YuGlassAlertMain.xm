@@ -5,59 +5,33 @@
 #import "YuGlassAlertConfig.h"
 #import "YuGlassAlertPrivate.h"
 
-// Liquid-glass card for the system UIAlertController.
-// Card defaults mirror GlassSuiteX: radius 34, width 328, border 0.85, highlight.
+// Liquid-glass look for the system UIAlertController card.
+// This build only touches appearance (corner curve, rim, top sheen).
+// It never changes frames, origins or constraints, so the alert can never
+// shift or collapse.
 
 static const CGFloat yu_glassalert_cardRadius  = 34.0;
-static const CGFloat yu_glassalert_cardWidth   = 328.0;
 static const CGFloat yu_glassalert_borderWidth = 0.85;
-static const CGFloat yu_glassalert_highlight   = 0.30;
+static const CGFloat yu_glassalert_highlight   = 0.28;
 
 static const void *yu_glassalert_sheenKey = &yu_glassalert_sheenKey;
 static const void *yu_glassalert_rimKey   = &yu_glassalert_rimKey;
-static const void *yu_glassalert_busyKey  = &yu_glassalert_busyKey;
 
 static BOOL yu_glassalert_isOn(void) {
     return [[YuGlassAlertConfig yu_glassalert_shared] yu_glassalert_isEnabled];
 }
 
-// The card itself is narrow; action sheets span the full screen and stay untouched.
+// Only the narrow alert card; full-width action sheets are left alone.
 static BOOL yu_glassalert_isAlertCard(UIView *v) {
     CGFloat w = v.bounds.size.width;
     return (w > 180.0 && w < 345.0);
 }
 
-// Force the alert to 328pt wide and let the content re-flow, then fit the
-// height to the new width so the card does not keep the old (tall) layout.
-static void yu_glassalert_resize(UIView *v) {
-    if (objc_getAssociatedObject(v, &yu_glassalert_busyKey) != nil) {
-        return;
-    }
-    CGFloat w = v.bounds.size.width;
-    if (fabs(w - yu_glassalert_cardWidth) <= 1.0) {
-        return;
-    }
-
-    objc_setAssociatedObject(v, &yu_glassalert_busyKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    CGSize fit = [v systemLayoutSizeFittingSize:CGSizeMake(yu_glassalert_cardWidth, CGFLOAT_MAX)
-                    withHorizontalFittingPriority:UILayoutPriorityRequired
-                          verticalFittingPriority:UILayoutPriorityFittingSizeLevel];
-
-    CGRect f = v.frame;
-    f.size.width = yu_glassalert_cardWidth;
-    if (fit.height > 20.0 && fit.height < 2000.0) {
-        f.size.height = fit.height;
-    }
-    if (v.superview) {
-        f.origin.x = (v.superview.bounds.size.width - yu_glassalert_cardWidth) * 0.5;
-    }
-    v.frame = f;
-
-    objc_setAssociatedObject(v, &yu_glassalert_busyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
 static void yu_glassalert_decorate(UIView *alertView) {
+    if (!alertView.window || !yu_glassalert_isOn() || !yu_glassalert_isAlertCard(alertView)) {
+        return;
+    }
+
     CALayer *host = alertView.layer;
     host.cornerRadius = yu_glassalert_cardRadius;
     if (@available(iOS 13.0, *)) {
@@ -93,26 +67,18 @@ static void yu_glassalert_decorate(UIView *alertView) {
     sheen.cornerRadius = host.cornerRadius;
 }
 
-static void yu_glassalert_apply(UIView *v) {
-    if (!v.window || !yu_glassalert_isOn() || !yu_glassalert_isAlertCard(v)) {
-        return;
-    }
-    yu_glassalert_resize(v);
-    yu_glassalert_decorate(v);
-}
-
 %group YuGlassAlertGroup
 
 %hook _UIAlertControllerView
 
 - (void)layoutSubviews {
     %orig;
-    yu_glassalert_apply(self);
+    yu_glassalert_decorate(self);
 }
 
 - (void)didMoveToWindow {
     %orig;
-    yu_glassalert_apply(self);
+    yu_glassalert_decorate(self);
 }
 
 %end
