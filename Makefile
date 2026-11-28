@@ -8,9 +8,9 @@ include YuGlassAlertBuild.mk
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = YuGlassAlert
-YuGlassAlert_FILES = $(wildcard Hooks/*.xm Sources/*.m)
+YuGlassAlert_FILES = $(wildcard Hooks/*.m Sources/*.m)
 YuGlassAlert_CFLAGS = -fobjc-arc -I./Headers -I./Sources
-YuGlassAlert_FRAMEWORKS = UIKit Foundation CoreFoundation
+YuGlassAlert_FRAMEWORKS = UIKit Foundation CoreFoundation QuartzCore
 YuGlassAlert_LIBRARIES = substrate
 
 include $(THEOS_MAKE_PATH)/tweak.mk
