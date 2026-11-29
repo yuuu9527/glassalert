@@ -143,11 +143,22 @@ static void YGLSpanContent(UIView *card) {
         if (label.constraints.count > 0) [pool addObjectsFromArray:label.constraints];
         if (label.superview.constraints.count > 0) [pool addObjectsFromArray:label.superview.constraints];
         for (NSLayoutConstraint *constraint in pool) {
-            const BOOL width =
-                (constraint.firstItem == label && constraint.firstAttribute == NSLayoutAttributeWidth) ||
-                (constraint.secondItem == label && constraint.secondAttribute == NSLayoutAttributeWidth);
-            if (width && constraint.constant > 60.0 && constraint.constant < cardWidth + 40.0) {
+            const BOOL first = (constraint.firstItem == label);
+            const BOOL second = (constraint.secondItem == label);
+            if (!first && !second) continue;
+            const NSLayoutAttribute attribute = first ? constraint.firstAttribute : constraint.secondAttribute;
+
+            if (attribute == NSLayoutAttributeWidth && constraint.constant > 60.0 &&
+                constraint.constant < cardWidth + 40.0) {
                 constraint.constant = target;
+            } else if (attribute == NSLayoutAttributeLeading || attribute == NSLayoutAttributeLeft) {
+                if (fabs(constraint.constant) < 80.0) {
+                    constraint.constant = first ? kYGLContentInset : -kYGLContentInset;
+                }
+            } else if (attribute == NSLayoutAttributeTrailing || attribute == NSLayoutAttributeRight) {
+                if (fabs(constraint.constant) < 80.0) {
+                    constraint.constant = first ? -kYGLContentInset : kYGLContentInset;
+                }
             }
         }
     }
@@ -279,36 +290,6 @@ static void YGLRestoreFrame(UIView *actionView) {
     }
 }
 
-// Moving two stacked rows side by side frees a row of vertical space; drop the
-// card's height so the buttons sit just under the message like iOS 26.
-static void YGLShrinkCard(UIView *card, CGFloat shrinkBy) {
-    if (shrinkBy < 1.0 || card == nil) return;
-    if (objc_getAssociatedObject(card, &kYGLHeightSetKey) != nil) return;
-    objc_setAssociatedObject(card, &kYGLHeightSetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    NSMutableArray<NSLayoutConstraint *> *pool = [NSMutableArray array];
-    if (card.constraints.count > 0) [pool addObjectsFromArray:card.constraints];
-    if (card.superview.constraints.count > 0) [pool addObjectsFromArray:card.superview.constraints];
-
-    BOOL changed = NO;
-    for (NSLayoutConstraint *constraint in pool) {
-        BOOL height = (constraint.firstItem == card && constraint.firstAttribute == NSLayoutAttributeHeight) ||
-                      (constraint.secondItem == card && constraint.secondAttribute == NSLayoutAttributeHeight);
-        if (!height) continue;
-        const CGFloat next = constraint.constant - shrinkBy;
-        if (constraint.constant > 60.0 && constraint.constant < 500.0 && next > 60.0) {
-            constraint.constant = next;
-            changed = YES;
-        }
-    }
-    if (!changed) {
-        NSLayoutConstraint *heightConstraint =
-            [card.heightAnchor constraintEqualToConstant:MAX(60.0, CGRectGetHeight(card.bounds) - shrinkBy)];
-        heightConstraint.priority = 999.0;
-        heightConstraint.active = YES;
-    }
-}
-
 // The iOS 26 alert is wider than the iOS 16 one; nudge whatever width
 // constraint already exists, once.
 static void YGLWidenCard(UIView *card) {
@@ -401,8 +382,8 @@ void YuGlassAlertApplyLayout(UIView *card) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         objc_setAssociatedObject(top, &kYGLPillSavedFrameKey, [NSValue valueWithCGRect:originalTop],
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        const CGFloat freed = CGRectGetMinY(originalBottom) - CGRectGetMinY(originalTop);
-        YGLShrinkCard(card, freed);
+        (void)originalBottom;
+        (void)originalTop;
     }
 
     const CGRect bottomInCard = [bottom convertRect:bottom.bounds toView:card];
