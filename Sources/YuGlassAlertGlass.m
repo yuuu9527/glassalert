@@ -15,7 +15,7 @@ static const CGFloat kYGLBrightness      = 0.02;
 static const CGFloat kYGLScrimAlpha      = 0.13;  // black veil for text legibility
 static const CGFloat kYGLRefractionPts    = 4.0;  // max edge displacement (pt)
 static const CGFloat kYGLRefractionBand  = 14.0;  // width of the refracting band (pt)
-static const CGFloat kYGLGlassDelay      = 0.32;  // wait for the presentation to settle
+static const CGFloat kYGLGlassDelay      = 0.0;  // wait for the presentation to settle
 
 static const void *kYGLBackdropContainerKey = &kYGLBackdropContainerKey;
 static const void *kYGLBackdropImageKey     = &kYGLBackdropImageKey;
@@ -27,6 +27,7 @@ static const void *kYGLHiddenBackgroundKey  = &kYGLHiddenBackgroundKey;
 
 static const void *kYGLBlurFallbackKey      = &kYGLBlurFallbackKey;
 static const void *kYGLScreenCaptureKey     = &kYGLScreenCaptureKey;
+static const void *kYGLMountedKey           = &kYGLMountedKey;
 
 CGFloat YuGlassAlertCardRadius(CGSize size); // implemented in YuGlassAlertLiquid.m
 
@@ -372,6 +373,8 @@ static BOOL YGLViewCoversCard(UIView *view, UIView *card) {
 // underneath (background colours, Core Animation backdrop filters).
 static void YGLMountGlassAbovePanel(UIView *card, CALayer *container) {
     if (container == nil) return;
+    if (objc_getAssociatedObject(card, &kYGLMountedKey) != nil) return;
+    objc_setAssociatedObject(card, &kYGLMountedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     container.zPosition = 400.0;
     if (card.layer.backgroundFilters.count > 0) card.layer.backgroundFilters = nil;
@@ -464,6 +467,7 @@ static void YGLReportStage(UIView *card, NSString *stage) {
 // If both renderers fail, at least show the system's own frosted material.
 static void YGLInstallBlurFallback(UIView *card) {
     if (card == nil) return;
+    if (CGRectGetWidth(card.bounds) < 40.0 || CGRectGetHeight(card.bounds) < 30.0) return;
     UIVisualEffectView *blur = objc_getAssociatedObject(card, &kYGLBlurFallbackKey);
     if (blur == nil) {
         blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
@@ -482,6 +486,11 @@ static void YGLInstallBlurFallback(UIView *card) {
     }
     [CATransaction commit];
     YGLMountGlassAbovePanel(card, blur.layer);
+}
+
+static void YGLHideBlurFallback(UIView *card) {
+    UIView *blur = objc_getAssociatedObject(card, &kYGLBlurFallbackKey);
+    if (blur != nil) blur.hidden = YES;
 }
 
 #pragma mark - Public
@@ -537,6 +546,12 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
             objc_setAssociatedObject(view, &kYGLScreenCaptureKey, capture,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+    }
+
+    // Hide the system panel on the very first frame and keep a live blur under
+    // the text while the Metal glass renders, so the native look never flashes.
+    if (objc_getAssociatedObject(view, &kYGLBackdropContainerKey) == nil) {
+        YGLInstallBlurFallback(view);
     }
 
     NSString *wanted = [NSString stringWithFormat:@"%.0fx%.0f@%.0f", size.width, size.height, scale];
@@ -704,6 +719,7 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
                 YGLReportStage(c, [NSString stringWithFormat:@"ok %@ %.0fx%.0f avg=%.0f",
                                    usedMetal ? @"metal" : @"ci", cardSize.width, cardSize.height,
                                    snapshotAverage]);
+                YGLHideBlurFallback(c);
 
                 objc_setAssociatedObject(c, &kYGLGlassStateKey, key,
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
