@@ -5,6 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <CoreImage/CoreImage.h>
 #import <objc/runtime.h>
+#import <dlfcn.h>
 #import <math.h>
 
 // Tunables
@@ -32,9 +33,115 @@ CGFloat YuGlassAlertCardRadius(CGSize size); // implemented in YuGlassAlertLiqui
 
 #pragma mark - Snapshot
 
+// The alert's own window holds nothing but the alert, so drawing it alone
+// yields black; UIKitCore can hand out the composited screen instead.
+typedef UIImage *(*YGLScreenImageFn)(void);
+
+static UIImage *YGLScreenImage(void) {
+    static YGLScreenImageFn fn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        for (NSString *path in @[ @"/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore",
+                                  @"/System/Library/Frameworks/UIKit.framework/UIKit" ]) {
+            void *handle = dlopen(path.UTF8String, RTLD_LAZY);
+            if (handle == NULL) continue;
+            fn = (YGLScreenImageFn)dlsym(handle, "_UICreateScreenUIImage");
+            if (fn != NULL) break;
+        }
+    });
+    if (fn == NULL) return nil;
+    UIImage *image = nil;
+    @try {
+        image = fn();
+    } @catch (NSException *exception) {
+        image = nil;
+    }
+    return image;
+}
+
+static UIImage *YGLScaleCardImage(CGImageRef source, CGRect pxRect, CGSize cardSize, CGFloat scale) {
+    if (source == NULL) return nil;
+    CGRect clipped = CGRectIntersection(pxRect, CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source)));
+    if (CGRectIsEmpty(clipped)) return nil;
+    CGImageRef crop = CGImageCreateWithImageInRect(source, CGRectIntegral(clipped));
+    if (crop == NULL) return nil;
+
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = scale;
+    format.opaque = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:cardSize format:format];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextDrawImage(ctx.CGContext, CGRectMake(0, 0, cardSize.width, cardSize.height), crop);
+    }];
+    CGImageRelease(crop);
+    return image;
+}
+
+// Every window of the scene, painted back to front.
+static UIImage *YGLDrawSceneWindows(UIWindow *window, CGRect cardRect, CGSize cardSize, CGFloat scale) {
+    NSArray<UIWindow *> *windows = nil;
+    if (@available(iOS 13.0, *)) {
+        if (window.windowScene != nil) windows = window.windowScene.windows;
+    }
+    if (windows.count == 0) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        @try {
+            windows = [UIApplication sharedApplication].windows;
+        } @catch (NSException *exception) {
+            windows = nil;
+        }
+#pragma clang diagnostic pop
+    }
+    if (windows.count == 0) return nil;
+
+    windows = [windows sortedArrayUsingComparator:^NSComparisonResult(UIWindow *a, UIWindow *b) {
+        if (a.windowLevel == b.windowLevel) return NSOrderedSame;
+        return a.windowLevel < b.windowLevel ? NSOrderedAscending : NSOrderedDescending;
+    }];
+
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = scale;
+    format.opaque = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:cardSize format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextRef cg = ctx.CGContext;
+        for (UIWindow *candidate in windows) {
+            if (candidate.hidden || candidate.alpha < 0.01) continue;
+            CGContextSaveGState(cg);
+            CGContextTranslateCTM(cg, candidate.frame.origin.x - cardRect.origin.x,
+                                       candidate.frame.origin.y - cardRect.origin.y);
+            @try {
+                [candidate drawViewHierarchyInRect:candidate.bounds afterScreenUpdates:NO];
+            } @catch (NSException *exception) {
+            }
+            CGContextRestoreGState(cg);
+        }
+    }];
+}
+
+static UIImage *YGLDrawOneWindow(UIWindow *window, CGRect cardRect, CGSize cardSize, CGFloat scale) {
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = scale;
+    format.opaque = YES;
+    __block UIImage *image = nil;
+    @try {
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:cardSize format:format];
+        image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+            CGContextTranslateCTM(ctx.CGContext, -cardRect.origin.x, -cardRect.origin.y);
+            [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:YES];
+        }];
+    } @catch (NSException *exception) {
+        image = nil;
+    }
+    return image;
+}
+
 static UIImage *YGLSnapshotBehindCard(UIView *card, CGFloat snapshotScale) {
     UIWindow *window = card.window;
     if (window == nil) return nil;
+    if (![NSThread isMainThread]) return nil;
+    if (snapshotScale < 0.5) snapshotScale = 0.5;
 
     CGSize cardSize = card.bounds.size;
     if (cardSize.width < 10.0 || cardSize.height < 10.0) return nil;
@@ -42,29 +149,29 @@ static UIImage *YGLSnapshotBehindCard(UIView *card, CGFloat snapshotScale) {
     CGRect cardRect = [card convertRect:card.bounds toView:window];
     if (CGRectIsEmpty(cardRect)) return nil;
 
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
-    format.scale = snapshotScale;
-    format.opaque = YES;
-
-    __block UIImage *image = nil;
     BOOL wasHidden = card.hidden;
-
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     card.hidden = YES;
     [CATransaction commit];
+    [CATransaction flush];
 
-    @try {
-        UIGraphicsImageRenderer *renderer =
-            [[UIGraphicsImageRenderer alloc] initWithSize:cardSize format:format];
-        image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-            CGContextRef cg = ctx.CGContext;
-            CGContextTranslateCTM(cg, -cardRect.origin.x, -cardRect.origin.y);
-            [window drawViewHierarchyInRect:window.bounds afterScreenUpdates:YES];
-        }];
-    } @catch (NSException *e) {
-        image = nil;
+    UIImage *image = nil;
+
+    // 1) The composited screen: the only source that includes the wallpaper.
+    UIImage *screen = YGLScreenImage();
+    if (screen != nil && screen.CGImage != NULL) {
+        const CGFloat screenScale = screen.scale > 0 ? screen.scale : 1.0;
+        CGRect px = CGRectMake(cardRect.origin.x * screenScale, cardRect.origin.y * screenScale,
+                               cardRect.size.width * screenScale, cardRect.size.height * screenScale);
+        image = YGLScaleCardImage(screen.CGImage, px, cardSize, snapshotScale);
     }
+
+    // 2) Paint the scene's windows ourselves.
+    if (image == nil) image = YGLDrawSceneWindows(window, cardRect, cardSize, snapshotScale);
+
+    // 3) Last resort: the alert's own window.
+    if (image == nil) image = YGLDrawOneWindow(window, cardRect, cardSize, snapshotScale);
 
     card.hidden = wasHidden;
     return image;
@@ -290,7 +397,8 @@ static void YGLMountGlassAbovePanel(UIView *card, CALayer *container) {
     // above the glass (hit testing still goes by subview order).
     for (UIView *sub in card.subviews) {
         if (sub.hidden) continue;
-        sub.layer.zPosition = 500.0;
+        // Content goes above the glass; the panel stays underneath it.
+        sub.layer.zPosition = YGLViewHasContent(sub) ? 500.0 : 100.0;
     }
     // Our own surfaces: the glass sits under the content, the readout above it.
     UIView *fallback = objc_getAssociatedObject(card, &kYGLBlurFallbackKey);
@@ -446,14 +554,10 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
         const CGFloat snapshotScale = metalState > 0 ? MAX(1.0, cardScale * 0.25)
                                      : (metalState < 0 ? 2.0 : 1.5);
         UIImage *snapshot = YGLSnapshotBehindCard(card, snapshotScale);
-        if (snapshot == nil) {
-            YGLReportStage(card, @"snapshot=nil");
+        if (snapshot == nil || !YGLImageHasContent(snapshot.CGImage)) {
+            YGLReportStage(card, snapshot == nil ? @"snapshot=nil" : @"snapshot=black");
             YGLInstallBlurFallback(card);
-            return;
-        }
-        if (!YGLImageHasContent(snapshot.CGImage)) {
-            YGLReportStage(card, @"snapshot=black");
-            YGLInstallBlurFallback(card);
+            objc_setAssociatedObject(card, &kYGLGlassStateKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
         }
         CGImageRetain(snapshot.CGImage);
@@ -485,6 +589,7 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
                     if (c == nil) return;
                     YGLReportStage(c, [NSString stringWithFormat:@"render=fail (metal=%d)", metalState]);
                     YGLInstallBlurFallback(c);
+                    objc_setAssociatedObject(c, &kYGLGlassStateKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 });
                 return;
             }
