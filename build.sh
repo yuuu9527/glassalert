@@ -17,6 +17,8 @@ for scheme in "$@"; do
 done
 
 : "${THEOS:?Set THEOS to a compatible Theos toolchain first}"
+# Regenerate the shader header from Sources/YuGlassAlert.metal.
+sh tools/embed-shader.sh
 for scheme in "$@"; do
     package_scheme="$scheme"
     if [ "$scheme" = rootful ]; then package_scheme=""; fi

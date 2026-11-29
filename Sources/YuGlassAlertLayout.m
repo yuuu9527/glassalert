@@ -13,10 +13,7 @@ static const CGFloat kYGLWideCardWidth = 328.0;
 
 static const void *kYGLPillLayerKey = &kYGLPillLayerKey;
 static const void *kYGLPillSavedFrameKey = &kYGLPillSavedFrameKey;
-static const void *kYGLPillStyledKey = &kYGLPillStyledKey;
-static const void *kYGLPillRimKey = &kYGLPillRimKey;
 static const void *kYGLWideCardKey = &kYGLWideCardKey;
-static const void *kYGLHeightSetKey = &kYGLHeightSetKey;
 
 static const void *kYGLHiddenHairlinesKey = &kYGLHiddenHairlinesKey;
 
@@ -232,14 +229,6 @@ static void YGLStylePill(UIView *actionView, UIView *card, BOOL dark, CGFloat sc
         label.textColor = [UIColor whiteColor];
     }
     [CATransaction commit];
-
-    CALayer *staleRim = objc_getAssociatedObject(actionView, &kYGLPillRimKey);
-    [staleRim removeFromSuperlayer];
-    objc_setAssociatedObject(actionView, &kYGLPillRimKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-
-    if (objc_getAssociatedObject(actionView, &kYGLPillStyledKey) == nil) {
-        objc_setAssociatedObject(actionView, &kYGLPillStyledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
 }
 
 static void YGLRestoreFrame(UIView *actionView) {
@@ -287,10 +276,6 @@ void YuGlassAlertTeardownLayout(UIView *card) {
         CALayer *pill = objc_getAssociatedObject(actionView, &kYGLPillLayerKey);
         [pill removeFromSuperlayer];
         objc_setAssociatedObject(actionView, &kYGLPillLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        CALayer *rim = objc_getAssociatedObject(actionView, &kYGLPillRimKey);
-        [rim removeFromSuperlayer];
-        objc_setAssociatedObject(actionView, &kYGLPillRimKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(actionView, &kYGLPillStyledKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     YGLRestoreHairlines(card);
 }
