@@ -439,39 +439,50 @@ static void YGLApplyLayoutNow(UIView *card) {
 
     UIView *top = actions[0];
     UIView *bottom = actions[1];
-    UIView *container = bottom.superview;
-    if (container == nil || top.superview != container) {
+    if (top.superview == nil || bottom.superview == nil) {
         for (UIView *actionView in actions) YGLStylePill(actionView, card, dark, scale);
-        YGLHUD(card, [NSString stringWithFormat:@"two views, split parents=%d", (int)(top.superview != bottom.superview)]);
         return;
     }
 
+    // The two rows live in different wrappers on iOS 16, so use their closest
+    // common ancestor as the frame of reference.
+    NSMutableSet<UIView *> *ancestors = [NSMutableSet set];
+    for (UIView *view = top; view != nil; view = view.superview) [ancestors addObject:view];
+    UIView *container = bottom.superview;
+    while (container != nil && ![ancestors containsObject:container]) container = container.superview;
+    if (container == nil) container = card;
+
     // Re-parent into a plain container we own, so Auto Layout cannot keep
     // pulling the rows back to their original flush position.
-    CGRect groupRect = [container convertRect:container.bounds toView:card];
+    const CGRect topRect = [top convertRect:top.bounds toView:card];
+    const CGRect bottomRect = [bottom convertRect:bottom.bounds toView:card];
+    const CGRect groupRect = CGRectUnion(topRect, bottomRect);
     UIView *host = YGLEnsurePillHost(card, container, @[top, bottom], groupRect);
 
-    // Capsules centred inside the button row, with side insets and a gap.
-    const CGFloat sideInset = MAX(size.width * 0.05, 12.0);
-    const CGFloat pillGap = MAX(size.width * 0.03, 8.0);
-    const CGFloat rowHeight = CGRectGetHeight(groupRect);
-    const CGFloat pillHeight = MIN(MAX(rowHeight - 8.0, 34.0), 58.0);
+    // iOS 26 proportions: 31.5% of the card height tall, 8% off the bottom,
+    // 5% in from the sides, 3.2% between them. The host spans the card, so
+    // these are plain card coordinates.
+    const CGFloat sideInset = MAX(size.width * 0.05, 14.0);
+    const CGFloat pillGap = MAX(size.width * 0.032, 10.0);
+    const CGFloat pillHeight = MIN(MAX(size.height * 0.315, 44.0), 58.0);
+    const CGFloat bottomInset = MAX(size.height * 0.08, 10.0);
     const CGFloat pillWidth = (size.width - 2.0 * sideInset - pillGap) * 0.5;
     if (pillWidth < 40.0) return;
 
-    const CGFloat pillY = CGRectGetMinY(groupRect) + (rowHeight - pillHeight) * 0.5;
-    CGRect leftInCard = CGRectMake(sideInset, pillY, pillWidth, pillHeight);
-    CGRect rightInCard = CGRectMake(sideInset + pillWidth + pillGap, pillY, pillWidth, pillHeight);
-    CGRect left = [card convertRect:leftInCard toView:host];
-    CGRect right = [card convertRect:rightInCard toView:host];
+    const CGFloat pillY = size.height - bottomInset - pillHeight;
+    const CGRect left = CGRectMake(sideInset, pillY, pillWidth, pillHeight);
+    const CGRect right = CGRectMake(sideInset + pillWidth + pillGap, pillY, pillWidth, pillHeight);
 
     // Hide anything else the group used to show (separators / decorations).
-    for (UIView *sibling in container.subviews) {
-        if (![sibling ygl_isActionView] && YGLLayoutHasContent(sibling) == NO) sibling.hidden = YES;
+    if (container != nil) {
+        for (UIView *sibling in container.subviews) {
+            if (![sibling ygl_isActionView] && YGLLayoutHasContent(sibling) == NO) sibling.hidden = YES;
+        }
     }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    host.frame = card.bounds;
     top.transform = CGAffineTransformIdentity;
     bottom.transform = CGAffineTransformIdentity;
     if (!CGRectEqualToRect(top.frame, left)) top.frame = left;
