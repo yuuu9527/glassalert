@@ -9,9 +9,9 @@
 
 // iOS 26 button metrics (points).
 static const CGFloat kYGLPillInsetX = 12.0;
-static const CGFloat kYGLPillBottomInset = 14.0;
+static const CGFloat kYGLPillBottomInset = 18.0;
 static const CGFloat kYGLWideCardWidth = 328.0;
-static const CGFloat kYGLPillGap = 10.0;
+static const CGFloat kYGLPillGap = 16.0;
 static const CGFloat kYGLPillExtraHeight = 8.0;
 
 static const void *kYGLPillLayerKey = &kYGLPillLayerKey;
@@ -87,6 +87,20 @@ static void YGLHideHairlines(UIView *card) {
             [queue addObject:sub];
         }
     }
+    // Some separators are bare layers, not views.
+    NSMutableArray<UIView *> *layerQueue = [NSMutableArray arrayWithObject:card];
+    NSUInteger layerGuard = 0;
+    while (layerQueue.count > 0 && layerGuard++ < 800) {
+        UIView *view = layerQueue.firstObject;
+        [layerQueue removeObjectAtIndex:0];
+        for (CALayer *sublayer in view.layer.sublayers) {
+            const CGFloat lh = CGRectGetHeight(sublayer.bounds);
+            const CGFloat lw = CGRectGetWidth(sublayer.bounds);
+            if (lh > 0.0 && lh <= 2.0 && lw >= cardWidth * 0.15) sublayer.hidden = YES;
+        }
+        for (UIView *sub in view.subviews) [layerQueue addObject:sub];
+    }
+
     objc_setAssociatedObject(card, &kYGLHiddenHairlinesKey, hidden, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
@@ -94,16 +108,6 @@ static void YGLRestoreHairlines(UIView *card) {
     NSArray<UIView *> *hidden = objc_getAssociatedObject(card, &kYGLHiddenHairlinesKey);
     for (UIView *view in hidden) view.hidden = NO;
     objc_setAssociatedObject(card, &kYGLHiddenHairlinesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-static NSCache *YGLRimCache(void) {
-    static NSCache *cache;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        cache = [[NSCache alloc] init];
-        cache.countLimit = 12;
-    });
-    return cache;
 }
 
 static UILabel *YGLFindLabel(UIView *view) {
@@ -127,9 +131,42 @@ static NSInteger YGLActionStyle(UIView *actionView) {
     return -1;
 }
 
+// The rows carry a fixed height and a bottom constraint, so a plain frame
+// change is undone on the next pass; move the constraints instead.
+static void YGLPinActionView(UIView *actionView, UIView *card, CGFloat height, CGFloat bottomInset) {
+    NSMutableArray<NSLayoutConstraint *> *pool = [NSMutableArray array];
+    if (actionView.constraints.count > 0) [pool addObjectsFromArray:actionView.constraints];
+    UIView *container = actionView.superview;
+    if (container.constraints.count > 0) [pool addObjectsFromArray:container.constraints];
+    if (card.constraints.count > 0) [pool addObjectsFromArray:card.constraints];
+
+    for (NSLayoutConstraint *constraint in pool) {
+        const BOOL involves = (constraint.firstItem == actionView || constraint.secondItem == actionView);
+        if (!involves) continue;
+
+        const BOOL heightRule =
+            (constraint.firstItem == actionView && constraint.firstAttribute == NSLayoutAttributeHeight) ||
+            (constraint.secondItem == actionView && constraint.secondAttribute == NSLayoutAttributeHeight);
+        if (heightRule && constraint.constant > 20.0 && constraint.constant < 120.0) {
+            constraint.constant = height;
+        }
+
+        const BOOL bottomRule =
+            (constraint.firstItem == actionView && constraint.firstAttribute == NSLayoutAttributeBottom) ||
+            (constraint.secondItem == actionView && constraint.secondAttribute == NSLayoutAttributeBottom);
+        if (bottomRule) {
+            if (constraint.firstItem == actionView) constraint.constant = -bottomInset;
+            else constraint.constant = bottomInset;
+        }
+    }
+}
+
+// Cancel: light blue. Destructive: red. Both with white labels, no white rim.
 static void YGLStylePill(UIView *actionView, UIView *card, BOOL dark, CGFloat scale) {
     const CGSize size = actionView.bounds.size;
     if (size.width < 8.0 || size.height < 8.0) return;
+    (void)card;
+    (void)scale;
 
     CALayer *pill = objc_getAssociatedObject(actionView, &kYGLPillLayerKey);
     if (pill == nil) {
@@ -147,9 +184,8 @@ static void YGLStylePill(UIView *actionView, UIView *card, BOOL dark, CGFloat sc
     if (@available(iOS 13.0, *)) {
         pill.cornerCurve = kCACornerCurveContinuous;
     }
-    pill.borderWidth = 0.5;
+    pill.borderWidth = 0.0;
 
-    // iOS 26 colours: cancel light blue, destructive red, white labels.
     NSInteger style = YGLActionStyle(actionView);
     UILabel *label = YGLFindLabel(actionView);
     BOOL destructive = (style == 2);
@@ -162,9 +198,8 @@ static void YGLStylePill(UIView *actionView, UIView *card, BOOL dark, CGFloat sc
     UIColor *fill = destructive
         ? [UIColor colorWithRed:0.93 green:0.30 blue:0.27 alpha:1.0]
         : [UIColor colorWithRed:0.36 green:0.61 blue:0.96 alpha:1.0];
-
-    pill.contents = nil;
     pill.backgroundColor = fill.CGColor;
+
     if (label != nil) {
         if (label.attributedText.length > 0) {
             NSMutableAttributedString *text = [label.attributedText mutableCopy];
@@ -174,34 +209,11 @@ static void YGLStylePill(UIView *actionView, UIView *card, BOOL dark, CGFloat sc
         }
         label.textColor = [UIColor whiteColor];
     }
-    pill.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
     [CATransaction commit];
 
-    CALayer *rim = objc_getAssociatedObject(actionView, &kYGLPillRimKey);
-    if (rim == nil) {
-        rim = [CALayer layer];
-        rim.zPosition = -5.0;
-        rim.contentsGravity = kCAGravityResize;
-        objc_setAssociatedObject(actionView, &kYGLPillRimKey, rim, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [actionView.layer addSublayer:rim];
-    }
-    NSString *key = [NSString stringWithFormat:@"%.1fx%.1f@%.1f_%d", size.width, size.height, scale, dark ? 1 : 0];
-    if (![rim.name isEqualToString:key]) {
-        id cached = [YGLRimCache() objectForKey:key];
-        if (cached == nil) {
-            CGImageRef image = YuGlassAlertCreateSpecularRim(CGSizeMake(size.width * scale, size.height * scale),
-                                                            size.height * 0.5 * scale,
-                                                            dark ? 0.95 : 0.55);
-            if (image != NULL) {
-                cached = (__bridge_transfer id)image;
-                [YGLRimCache() setObject:cached forKey:key];
-            }
-        }
-        rim.contents = cached;
-        rim.name = key;
-    }
-    rim.frame = actionView.layer.bounds;
-    rim.contentsScale = scale;
+    CALayer *staleRim = objc_getAssociatedObject(actionView, &kYGLPillRimKey);
+    [staleRim removeFromSuperlayer];
+    objc_setAssociatedObject(actionView, &kYGLPillRimKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 
     if (objc_getAssociatedObject(actionView, &kYGLPillStyledKey) == nil) {
         objc_setAssociatedObject(actionView, &kYGLPillStyledKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -355,6 +367,10 @@ void YuGlassAlertApplyLayout(UIView *card) {
 
     CGRect left = [card convertRect:leftInCard toView:container];
     CGRect right = [card convertRect:rightInCard toView:container];
+
+    const CGFloat fixedHeight = MAX(pillHeight, 44.0);
+    YGLPinActionView(top, card, fixedHeight, kYGLPillBottomInset);
+    YGLPinActionView(bottom, card, fixedHeight, kYGLPillBottomInset);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
