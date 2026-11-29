@@ -79,7 +79,9 @@ static void YGLHideHairlines(UIView *card) {
         for (UIView *sub in view.subviews) {
             const CGFloat h = CGRectGetHeight(sub.bounds);
             const CGFloat w = CGRectGetWidth(sub.bounds);
-            if (!sub.hidden && h > 0.0 && h <= 1.5 && w >= cardWidth * 0.2) {
+            NSString *name = NSStringFromClass([sub class]);
+            const BOOL named = [name containsString:@"Separator"] || [name containsString:@"Hairline"];
+            if (!sub.hidden && (named || (h > 0.0 && h <= 4.0 && w >= cardWidth * 0.1))) {
                 sub.hidden = YES;
                 [hidden addObject:sub];
                 continue;
@@ -96,7 +98,7 @@ static void YGLHideHairlines(UIView *card) {
         for (CALayer *sublayer in view.layer.sublayers) {
             const CGFloat lh = CGRectGetHeight(sublayer.bounds);
             const CGFloat lw = CGRectGetWidth(sublayer.bounds);
-            if (lh > 0.0 && lh <= 2.0 && lw >= cardWidth * 0.15) sublayer.hidden = YES;
+            if (lh > 0.0 && lh <= 4.0 && lw >= cardWidth * 0.1) sublayer.hidden = YES;
         }
         for (UIView *sub in view.subviews) [layerQueue addObject:sub];
     }
@@ -108,6 +110,14 @@ static void YGLRestoreHairlines(UIView *card) {
     NSArray<UIView *> *hidden = objc_getAssociatedObject(card, &kYGLHiddenHairlinesKey);
     for (UIView *view in hidden) view.hidden = NO;
     objc_setAssociatedObject(card, &kYGLHiddenHairlinesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static BOOL YGLLayoutHasContent(UIView *view) {
+    if ([view isKindOfClass:[UILabel class]] || [view isKindOfClass:[UIButton class]]) return YES;
+    for (UIView *sub in view.subviews) {
+        if (YGLLayoutHasContent(sub)) return YES;
+    }
+    return NO;
 }
 
 static UILabel *YGLFindLabel(UIView *view) {
@@ -367,6 +377,13 @@ void YuGlassAlertApplyLayout(UIView *card) {
 
     CGRect left = [card convertRect:leftInCard toView:container];
     CGRect right = [card convertRect:rightInCard toView:container];
+
+    // The actions container should only hold the two rows; anything else in it
+    // is a separator or a decoration.
+    for (UIView *sibling in container.subviews) {
+        if (sibling == top || sibling == bottom) continue;
+        if (![sibling ygl_isActionView] && YGLLayoutHasContent(sibling) == NO) sibling.hidden = YES;
+    }
 
     const CGFloat fixedHeight = MAX(pillHeight, 44.0);
     YGLPinActionView(top, card, fixedHeight, kYGLPillBottomInset);
