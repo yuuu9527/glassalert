@@ -26,6 +26,7 @@ static const void *kYGLGlassPendingKey      = &kYGLGlassPendingKey;
 static const void *kYGLHiddenBackgroundKey  = &kYGLHiddenBackgroundKey;
 static const void *kYGLStageLabelKey        = &kYGLStageLabelKey;
 static const void *kYGLBlurFallbackKey      = &kYGLBlurFallbackKey;
+static const void *kYGLScreenCaptureKey     = &kYGLScreenCaptureKey;
 
 CGFloat YuGlassAlertCardRadius(CGSize size); // implemented in YuGlassAlertLiquid.m
 
@@ -57,6 +58,41 @@ static UIImage *YGLScreenImage(void) {
         image = nil;
     }
     return image;
+}
+
+// The home screen behind the alert is bright; anything this dark means we
+// captured the card itself (or nothing).
+static CGFloat YGLImageAverage(CGImageRef image) {
+    if (image == NULL) return 0;
+    uint8_t pixels[16 * 4] = {0};
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(pixels, 4, 4, 8, 16, space,
+                                             kCGImageAlphaPremultipliedLast);
+    CGFloat average = 0;
+    if (ctx != NULL) {
+        CGContextDrawImage(ctx, CGRectMake(0, 0, 4, 4), image);
+        CGFloat sum = 0;
+        for (int i = 0; i < 16; i++) sum += pixels[i * 4] + pixels[i * 4 + 1] + pixels[i * 4 + 2];
+        average = sum / 48.0;
+        CGContextRelease(ctx);
+    }
+    CGColorSpaceRelease(space);
+    return average;
+}
+
+// A full screen grab at 1 px per point, taken before the card is drawn.
+static UIImage *YGLScreenCapture(void) {
+    UIImage *screen = YGLScreenImage();
+    if (screen == nil || screen.CGImage == NULL) return nil;
+    CGSize size = screen.size;
+    if (size.width < 10 || size.height < 10) return nil;
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = 1.0;
+    format.opaque = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    return [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextDrawImage(ctx.CGContext, CGRectMake(0, 0, size.width, size.height), screen.CGImage);
+    }];
 }
 
 static UIImage *YGLScaleCardImage(CGImageRef source, CGRect pxRect, CGSize cardSize, CGFloat scale) {
@@ -148,6 +184,13 @@ static UIImage *YGLSnapshotBehindCard(UIView *card, CGFloat snapshotScale) {
 
     CGRect cardRect = [card convertRect:card.bounds toView:window];
     if (CGRectIsEmpty(cardRect)) return nil;
+
+    UIImage *capture = objc_getAssociatedObject(card, &kYGLScreenCaptureKey);
+    if (capture != nil && capture.CGImage != NULL) {
+        UIImage *cropped = YGLScaleCardImage(capture.CGImage, cardRect, cardSize,
+                                             MIN(snapshotScale, 1.0));
+        if (cropped != nil) return cropped;
+    }
 
     BOOL wasHidden = card.hidden;
     [CATransaction begin];
@@ -413,25 +456,6 @@ static void YGLMountGlassAbovePanel(UIView *card, CALayer *container) {
 
 #pragma mark - Sanity guard
 
-// A failed hierarchy capture yields an all-black image; refuse to apply it.
-static BOOL YGLImageHasContent(CGImageRef image) {
-    if (image == NULL) return NO;
-    uint8_t pixels[16 * 4] = {0};
-    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(pixels, 4, 4, 8, 16, space,
-                                             kCGImageAlphaPremultipliedLast);
-    BOOL ok = NO;
-    if (ctx != NULL) {
-        CGContextDrawImage(ctx, CGRectMake(0, 0, 4, 4), image);
-        double sum = 0.0;
-        for (int i = 0; i < 16; i++) sum += pixels[i * 4] + pixels[i * 4 + 1] + pixels[i * 4 + 2];
-        ok = (sum / 48.0) > 6.0;
-        CGContextRelease(ctx);
-    }
-    CGColorSpaceRelease(space);
-    return ok;
-}
-
 #pragma mark - Diagnostics and last-resort glass
 
 static void YGLReportStage(UIView *card, NSString *stage) {
@@ -526,6 +550,14 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
     CGFloat scale = view.window.screen.scale;
     if (scale < 1.0) scale = 3.0;
 
+    if (objc_getAssociatedObject(view, &kYGLScreenCaptureKey) == nil) {
+        UIImage *capture = YGLScreenCapture();
+        if (capture != nil) {
+            objc_setAssociatedObject(view, &kYGLScreenCaptureKey, capture,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+
     NSString *wanted = [NSString stringWithFormat:@"%.0fx%.0f@%.0f", size.width, size.height, scale];
     NSString *current = objc_getAssociatedObject(view, &kYGLGlassStateKey);
     if ([current isEqualToString:wanted]) return;
@@ -554,8 +586,9 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
         const CGFloat snapshotScale = metalState > 0 ? MAX(1.0, cardScale * 0.25)
                                      : (metalState < 0 ? 2.0 : 1.5);
         UIImage *snapshot = YGLSnapshotBehindCard(card, snapshotScale);
-        if (snapshot == nil || !YGLImageHasContent(snapshot.CGImage)) {
-            YGLReportStage(card, snapshot == nil ? @"snapshot=nil" : @"snapshot=black");
+        const CGFloat snapshotAverage = YGLImageAverage(snapshot.CGImage);
+        if (snapshot == nil || snapshotAverage < 8.0) {
+            YGLReportStage(card, [NSString stringWithFormat:@"snapshot=dark avg=%.0f", snapshotAverage]);
             YGLInstallBlurFallback(card);
             objc_setAssociatedObject(card, &kYGLGlassStateKey, key, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             return;
@@ -687,8 +720,9 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
 
                 [CATransaction commit];
 
-                YGLReportStage(c, [NSString stringWithFormat:@"ok %@ %.0fx%.0f",
-                                   usedMetal ? @"metal" : @"ci", cardSize.width, cardSize.height]);
+                YGLReportStage(c, [NSString stringWithFormat:@"ok %@ %.0fx%.0f avg=%.0f",
+                                   usedMetal ? @"metal" : @"ci", cardSize.width, cardSize.height,
+                                   snapshotAverage]);
 
                 objc_setAssociatedObject(c, &kYGLGlassStateKey, key,
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
