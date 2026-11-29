@@ -16,9 +16,6 @@ static const void *kYGLPillSavedFrameKey = &kYGLPillSavedFrameKey;
 static const void *kYGLWideCardKey = &kYGLWideCardKey;
 
 static const void *kYGLHiddenHairlinesKey = &kYGLHiddenHairlinesKey;
-static const void *kYGLPillHostKey = &kYGLPillHostKey;
-static const void *kYGLGroupHeightKey = &kYGLGroupHeightKey;
-static const void *kYGLHUDKey = &kYGLHUDKey;
 
 @implementation UIView (YuGlassAlertLayoutAccess)
 
@@ -125,7 +122,7 @@ static void YGLSpanContent(UIView *card) {
         [queue removeObjectAtIndex:0];
         for (UIView *sub in view.subviews) {
             if ([sub isKindOfClass:[UILabel class]]) {
-                if (objc_getAssociatedObject(card, &kYGLHUDKey) != sub) [labels addObject:(UILabel *)sub];
+                [labels addObject:(UILabel *)sub];
             } else {
                 [queue addObject:sub];
             }
@@ -136,50 +133,48 @@ static void YGLSpanContent(UIView *card) {
         UIView *parent = label.superview;
         if (parent == nil || label.hidden) continue;
 
+        const CGRect parentInCard = [parent convertRect:parent.bounds toView:card];
+        const CGFloat leadingConstant = kYGLContentInset - CGRectGetMinX(parentInCard);
+        const CGFloat trailingConstant = (cardWidth - kYGLContentInset) - CGRectGetMaxX(parentInCard);
+
         for (UIView *ancestor = parent; ancestor != nil && ancestor != card; ancestor = ancestor.superview) {
             ancestor.clipsToBounds = NO;
         }
 
-        const CGRect currentInCard = [label convertRect:label.bounds toView:card];
-        CGSize fit = [label sizeThatFits:CGSizeMake(target, 10000.0)];
-        if (fit.width > target) fit.width = target;
-        if (fit.height < 8.0) fit.height = currentInCard.size.height;
+        NSMutableArray<NSLayoutConstraint *> *pool = [NSMutableArray array];
+        if (label.constraints.count > 0) [pool addObjectsFromArray:label.constraints];
+        if (parent.constraints.count > 0) [pool addObjectsFromArray:parent.constraints];
 
-        CGRect wanted = CGRectMake(kYGLContentInset, currentInCard.origin.y, target, fit.height);
-        CGRect frame = [card convertRect:wanted toView:parent];
-        if (!CGRectEqualToRect(CGRectIntegral(label.frame), CGRectIntegral(frame))) {
-            label.frame = frame;
+        NSLayoutConstraint *widthConstraint = nil;
+        NSLayoutConstraint *leadingConstraint = nil, *trailingConstraint = nil;
+        BOOL leadingFirst = NO, trailingFirst = NO;
+        for (NSLayoutConstraint *constraint in pool) {
+            const BOOL first = (constraint.firstItem == label);
+            const BOOL second = (constraint.secondItem == label);
+            if (!first && !second) continue;
+            const NSLayoutAttribute attribute = first ? constraint.firstAttribute : constraint.secondAttribute;
+            if (attribute == NSLayoutAttributeWidth) widthConstraint = constraint;
+            else if (attribute == NSLayoutAttributeLeading || attribute == NSLayoutAttributeLeft) {
+                leadingConstraint = constraint; leadingFirst = first;
+            } else if (attribute == NSLayoutAttributeTrailing || attribute == NSLayoutAttributeRight) {
+                trailingConstraint = constraint; trailingFirst = first;
+            }
+        }
+
+        if (widthConstraint != nil) {
+            if (widthConstraint.constant > 40.0 && widthConstraint.constant < cardWidth + 40.0) {
+                widthConstraint.constant = target;
+            }
+        } else {
+            if (leadingConstraint != nil) {
+                leadingConstraint.constant = leadingFirst ? leadingConstant : -leadingConstant;
+            }
+            if (trailingConstraint != nil) {
+                trailingConstraint.constant = trailingFirst ? trailingConstant : -trailingConstant;
+            }
         }
         label.preferredMaxLayoutWidth = target;
     }
-}
-
-// Temporary readout so the device can tell us where the layout stops.
-static void YGLHUD(UIView *card, NSString *text) {
-    if (card == nil) return;
-    UILabel *hud = objc_getAssociatedObject(card, &kYGLHUDKey);
-    if (hud == nil) {
-        hud = [[UILabel alloc] init];
-        hud.font = [UIFont monospacedSystemFontOfSize:9.0 weight:UIFontWeightBold];
-        hud.textColor = [UIColor colorWithRed:1.0 green:0.0 blue:1.0 alpha:1.0];
-        hud.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.75];
-        hud.numberOfLines = 0;
-        hud.userInteractionEnabled = NO;
-        hud.layer.zPosition = 900.0;
-        objc_setAssociatedObject(card, &kYGLHUDKey, hud, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [card addSubview:hud];
-    }
-    hud.text = text;
-    CGSize fit = [hud sizeThatFits:CGSizeMake(card.bounds.size.width - 8.0, 400.0)];
-    hud.frame = CGRectMake(4.0, 4.0, MIN(fit.width, card.bounds.size.width - 8.0), fit.height);
-}
-
-static BOOL YGLLayoutHasContent(UIView *view) {
-    if ([view isKindOfClass:[UILabel class]] || [view isKindOfClass:[UIButton class]]) return YES;
-    for (UIView *sub in view.subviews) {
-        if (YGLLayoutHasContent(sub)) return YES;
-    }
-    return NO;
 }
 
 static UILabel *YGLFindLabel(UIView *view) {
@@ -269,72 +264,6 @@ static void YGLRestoreFrame(UIView *actionView) {
 // sticks, while taps keep working because they are still the real action views.
 
 // Deactivate every constraint on `owner` that references `target`.
-static void YGLSeverConstraints(UIView *owner, UIView *target) {
-    if (owner == nil || target == nil) return;
-    NSMutableArray<NSLayoutConstraint *> *kill = [NSMutableArray array];
-    for (NSLayoutConstraint *constraint in owner.constraints) {
-        if (constraint.firstItem == target || constraint.secondItem == target) [kill addObject:constraint];
-    }
-    for (NSLayoutConstraint *constraint in kill) {
-        @try { constraint.active = NO; } @catch (NSException *exception) { }
-    }
-}
-
-static void YGLMakeFrameDriven(UIView *view) {
-    view.translatesAutoresizingMaskIntoConstraints = YES;
-    view.autoresizingMask = UIViewAutoresizingNone;
-    for (NSLayoutConstraint *constraint in view.constraints) {
-        if ((constraint.firstItem == view && (constraint.firstAttribute == NSLayoutAttributeWidth ||
-                                              constraint.firstAttribute == NSLayoutAttributeHeight)) ||
-            (constraint.secondItem == view && (constraint.secondAttribute == NSLayoutAttributeWidth ||
-                                               constraint.secondAttribute == NSLayoutAttributeHeight))) {
-            constraint.priority = 1.0;
-        }
-    }
-}
-
-// Move the action views into a host we control, once. The group keeps its
-// height (a locked height constraint) so the card does not collapse.
-static UIView *YGLEnsurePillHost(UIView *card, UIView *group, NSArray<UIView *> *actions,
-                                 CGRect groupRectInCard) {
-    UIView *host = objc_getAssociatedObject(card, &kYGLPillHostKey);
-    if (host == nil) {
-        host = [[UIView alloc] initWithFrame:card.bounds];
-        host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        host.autoresizesSubviews = NO;
-        host.translatesAutoresizingMaskIntoConstraints = YES;
-        host.clipsToBounds = NO;
-        host.userInteractionEnabled = YES;
-        host.layer.zPosition = 600.0;
-        objc_setAssociatedObject(card, &kYGLPillHostKey, host, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [card addSubview:host];
-        [card bringSubviewToFront:host];
-
-        const CGFloat groupHeight = CGRectGetHeight(groupRectInCard);
-        if (groupHeight > 1.0 && objc_getAssociatedObject(group, &kYGLGroupHeightKey) == nil) {
-            objc_setAssociatedObject(group, &kYGLGroupHeightKey, @(groupHeight), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            NSLayoutConstraint *heightConstraint =
-                [group.heightAnchor constraintEqualToConstant:groupHeight];
-            heightConstraint.priority = 999.0;
-            heightConstraint.active = YES;
-        }
-    }
-
-    host.frame = card.bounds;
-
-    for (UIView *actionView in actions) {
-        if (actionView.superview == host) continue;
-        UIView *oldParent = actionView.superview;
-        YGLSeverConstraints(actionView, actionView);
-        if (oldParent != nil) YGLSeverConstraints(oldParent, actionView);
-        YGLSeverConstraints(group, actionView);
-        [actionView removeFromSuperview];
-        [host addSubview:actionView];
-        YGLMakeFrameDriven(actionView);
-    }
-    return host;
-}
-
 // The iOS 26 alert is wider than the iOS 16 one; nudge whatever width
 // constraint already exists, once.
 static void YGLWidenCard(UIView *card) {
@@ -372,11 +301,6 @@ void YuGlassAlertTeardownLayout(UIView *card) {
         CALayer *pill = objc_getAssociatedObject(actionView, &kYGLPillLayerKey);
         [pill removeFromSuperlayer];
         objc_setAssociatedObject(actionView, &kYGLPillLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    UIView *host = objc_getAssociatedObject(card, &kYGLPillHostKey);
-    if (host != nil) {
-        [host removeFromSuperview];
-        objc_setAssociatedObject(card, &kYGLPillHostKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     YGLRestoreHairlines(card);
 }
@@ -432,8 +356,6 @@ static void YGLApplyLayoutNow(UIView *card) {
         for (UIView *actionView in actions) {
             YGLStylePill(actionView, card, dark, scale);
         }
-        YGLHUD(card, [NSString stringWithFormat:@"acts=%lu (not 2) card=%.0fx%.0f",
-                      (unsigned long)actions.count, size.width, size.height]);
         return;
     }
 
@@ -454,63 +376,9 @@ static void YGLApplyLayoutNow(UIView *card) {
 
     // Re-parent into a plain container we own, so Auto Layout cannot keep
     // pulling the rows back to their original flush position.
-    const CGRect topRect = [top convertRect:top.bounds toView:card];
-    const CGRect bottomRect = [bottom convertRect:bottom.bounds toView:card];
-    const CGRect groupRect = CGRectUnion(topRect, bottomRect);
-    UIView *host = YGLEnsurePillHost(card, container, @[top, bottom], groupRect);
-
-    // iOS 26 proportions: 31.5% of the card height tall, 8% off the bottom,
-    // 5% in from the sides, 3.2% between them. The host spans the card, so
-    // these are plain card coordinates.
-    const CGFloat sideInset = MAX(size.width * 0.05, 14.0);
-    const CGFloat pillGap = MAX(size.width * 0.032, 10.0);
-    const CGFloat pillHeight = MIN(MAX(size.height * 0.315, 44.0), 58.0);
-    const CGFloat bottomInset = MAX(size.height * 0.08, 10.0);
-    const CGFloat pillWidth = (size.width - 2.0 * sideInset - pillGap) * 0.5;
-    if (pillWidth < 40.0) return;
-
-    const CGFloat pillY = size.height - bottomInset - pillHeight;
-    const CGRect left = CGRectMake(sideInset, pillY, pillWidth, pillHeight);
-    const CGRect right = CGRectMake(sideInset + pillWidth + pillGap, pillY, pillWidth, pillHeight);
-
-    // Hide anything else the group used to show (separators / decorations).
-    if (container != nil) {
-        for (UIView *sibling in container.subviews) {
-            if (![sibling ygl_isActionView] && YGLLayoutHasContent(sibling) == NO) sibling.hidden = YES;
-        }
-    }
-
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    host.frame = card.bounds;
-    top.transform = CGAffineTransformIdentity;
-    bottom.transform = CGAffineTransformIdentity;
-    if (!CGRectEqualToRect(top.frame, left)) top.frame = left;
-    if (!CGRectEqualToRect(bottom.frame, right)) bottom.frame = right;
-    [CATransaction commit];
-
+    // The rows own their own wrappers and the card's height follows them, so
+    // moving them around makes the card grow without bound. Style them in place.
     YGLStylePill(top, card, dark, scale);
     YGLStylePill(bottom, card, dark, scale);
 
-    NSUInteger labelCount = 0;
-    NSMutableArray<UIView *> *labelQueue = [NSMutableArray arrayWithObject:card];
-    NSUInteger labelGuard = 0;
-    while (labelQueue.count > 0 && labelGuard++ < 800) {
-        UIView *view = labelQueue.firstObject;
-        [labelQueue removeObjectAtIndex:0];
-        for (UIView *sub in view.subviews) {
-            if ([sub isKindOfClass:[UILabel class]]) {
-                if (objc_getAssociatedObject(card, &kYGLHUDKey) != sub) labelCount++;
-            } else {
-                [labelQueue addObject:sub];
-            }
-        }
-    }
-    YGLHUD(card, [NSString stringWithFormat:@"acts=%lu host=%d labels=%lu\ncard=%.0fx%.0f pill=%.0f,%.0f %.0fx%.0f\ngroup=%.0f,%.0f %.0fx%.0f",
-                  (unsigned long)actions.count,
-                  (int)(top.superview == host && bottom.superview == host),
-                  (unsigned long)labelCount,
-                  size.width, size.height,
-                  pillWidth, pillY, pillWidth, pillHeight,
-                  groupRect.origin.x, groupRect.origin.y, groupRect.size.width, groupRect.size.height]);
 }
