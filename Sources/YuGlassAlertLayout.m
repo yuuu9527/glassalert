@@ -18,6 +18,7 @@ static const void *kYGLWideCardKey = &kYGLWideCardKey;
 static const void *kYGLHiddenHairlinesKey = &kYGLHiddenHairlinesKey;
 static const void *kYGLPillHostKey = &kYGLPillHostKey;
 static const void *kYGLGroupHeightKey = &kYGLGroupHeightKey;
+static const void *kYGLHUDKey = &kYGLHUDKey;
 
 @implementation UIView (YuGlassAlertLayoutAccess)
 
@@ -124,7 +125,7 @@ static void YGLSpanContent(UIView *card) {
         [queue removeObjectAtIndex:0];
         for (UIView *sub in view.subviews) {
             if ([sub isKindOfClass:[UILabel class]]) {
-                [labels addObject:(UILabel *)sub];
+                if (objc_getAssociatedObject(card, &kYGLHUDKey) != sub) [labels addObject:(UILabel *)sub];
             } else {
                 [queue addObject:sub];
             }
@@ -151,6 +152,26 @@ static void YGLSpanContent(UIView *card) {
         }
         label.preferredMaxLayoutWidth = target;
     }
+}
+
+// Temporary readout so the device can tell us where the layout stops.
+static void YGLHUD(UIView *card, NSString *text) {
+    if (card == nil) return;
+    UILabel *hud = objc_getAssociatedObject(card, &kYGLHUDKey);
+    if (hud == nil) {
+        hud = [[UILabel alloc] init];
+        hud.font = [UIFont monospacedSystemFontOfSize:9.0 weight:UIFontWeightBold];
+        hud.textColor = [UIColor colorWithRed:1.0 green:0.0 blue:1.0 alpha:1.0];
+        hud.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.75];
+        hud.numberOfLines = 0;
+        hud.userInteractionEnabled = NO;
+        hud.layer.zPosition = 900.0;
+        objc_setAssociatedObject(card, &kYGLHUDKey, hud, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [card addSubview:hud];
+    }
+    hud.text = text;
+    CGSize fit = [hud sizeThatFits:CGSizeMake(card.bounds.size.width - 8.0, 400.0)];
+    hud.frame = CGRectMake(4.0, 4.0, MIN(fit.width, card.bounds.size.width - 8.0), fit.height);
 }
 
 static BOOL YGLLayoutHasContent(UIView *view) {
@@ -411,6 +432,8 @@ static void YGLApplyLayoutNow(UIView *card) {
         for (UIView *actionView in actions) {
             YGLStylePill(actionView, card, dark, scale);
         }
+        YGLHUD(card, [NSString stringWithFormat:@"acts=%lu (not 2) card=%.0fx%.0f",
+                      (unsigned long)actions.count, size.width, size.height]);
         return;
     }
 
@@ -419,6 +442,7 @@ static void YGLApplyLayoutNow(UIView *card) {
     UIView *container = bottom.superview;
     if (container == nil || top.superview != container) {
         for (UIView *actionView in actions) YGLStylePill(actionView, card, dark, scale);
+        YGLHUD(card, [NSString stringWithFormat:@"two views, split parents=%d", (int)(top.superview != bottom.superview)]);
         return;
     }
 
@@ -456,4 +480,26 @@ static void YGLApplyLayoutNow(UIView *card) {
 
     YGLStylePill(top, card, dark, scale);
     YGLStylePill(bottom, card, dark, scale);
+
+    NSUInteger labelCount = 0;
+    NSMutableArray<UIView *> *labelQueue = [NSMutableArray arrayWithObject:card];
+    NSUInteger labelGuard = 0;
+    while (labelQueue.count > 0 && labelGuard++ < 800) {
+        UIView *view = labelQueue.firstObject;
+        [labelQueue removeObjectAtIndex:0];
+        for (UIView *sub in view.subviews) {
+            if ([sub isKindOfClass:[UILabel class]]) {
+                if (objc_getAssociatedObject(card, &kYGLHUDKey) != sub) labelCount++;
+            } else {
+                [labelQueue addObject:sub];
+            }
+        }
+    }
+    YGLHUD(card, [NSString stringWithFormat:@"acts=%lu host=%d labels=%lu\ncard=%.0fx%.0f pill=%.0f,%.0f %.0fx%.0f\ngroup=%.0f,%.0f %.0fx%.0f",
+                  (unsigned long)actions.count,
+                  (int)(top.superview == host && bottom.superview == host),
+                  (unsigned long)labelCount,
+                  size.width, size.height,
+                  pillWidth, pillY, pillWidth, pillHeight,
+                  groupRect.origin.x, groupRect.origin.y, groupRect.size.width, groupRect.size.height]);
 }
