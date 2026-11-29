@@ -23,6 +23,8 @@ static const void *kYGLScrimLayerKey        = &kYGLScrimLayerKey;
 static const void *kYGLGlassStateKey        = &kYGLGlassStateKey;
 static const void *kYGLGlassPendingKey      = &kYGLGlassPendingKey;
 static const void *kYGLHiddenBackgroundKey  = &kYGLHiddenBackgroundKey;
+static const void *kYGLStageLabelKey        = &kYGLStageLabelKey;
+static const void *kYGLBlurFallbackKey      = &kYGLBlurFallbackKey;
 
 CGFloat YuGlassAlertCardRadius(CGSize size); // implemented in YuGlassAlertLiquid.m
 
@@ -247,7 +249,10 @@ static void YGLMountGlassAbovePanel(UIView *card, CALayer *container) {
     while (queue.count > 0 && guard++ < 2000) {
         UIView *view = queue.firstObject;
         [queue removeObjectAtIndex:0];
+        UIView *fallbackView = objc_getAssociatedObject(card, &kYGLBlurFallbackKey);
+        UIView *stageView = objc_getAssociatedObject(card, &kYGLStageLabelKey);
         for (UIView *sub in view.subviews) {
+            if (sub == fallbackView || sub == stageView) continue;
             // A blur the alert carries itself (even around the content) goes first.
             if ([sub isKindOfClass:[UIVisualEffectView class]]) {
                 UIVisualEffectView *effectView = (UIVisualEffectView *)sub;
@@ -287,6 +292,11 @@ static void YGLMountGlassAbovePanel(UIView *card, CALayer *container) {
         if (sub.hidden) continue;
         sub.layer.zPosition = 500.0;
     }
+    // Our own surfaces: the glass sits under the content, the readout above it.
+    UIView *fallback = objc_getAssociatedObject(card, &kYGLBlurFallbackKey);
+    if (fallback != nil) fallback.layer.zPosition = 400.0;
+    UIView *readout = objc_getAssociatedObject(card, &kYGLStageLabelKey);
+    if (readout != nil) readout.layer.zPosition = 600.0;
 
     NSDictionary *state = @{ @"hidden": hidden, @"colours": savedColours, @"effects": savedEffects };
     objc_setAssociatedObject(card, &kYGLHiddenBackgroundKey, state,
@@ -312,6 +322,53 @@ static BOOL YGLImageHasContent(CGImageRef image) {
     }
     CGColorSpaceRelease(space);
     return ok;
+}
+
+#pragma mark - Diagnostics and last-resort glass
+
+static void YGLReportStage(UIView *card, NSString *stage) {
+    if (card == nil || stage.length == 0) return;
+    NSLog(@"[GlassAlert] %@", stage);
+    if (card.window == nil) return;
+
+    UILabel *readout = objc_getAssociatedObject(card, &kYGLStageLabelKey);
+    if (readout == nil) {
+        readout = [[UILabel alloc] init];
+        readout.font = [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightBold];
+        readout.textColor = [UIColor colorWithRed:1.0 green:0.0 blue:0.8 alpha:1.0];
+        readout.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.7];
+        readout.userInteractionEnabled = NO;
+        readout.numberOfLines = 0;
+        objc_setAssociatedObject(card, &kYGLStageLabelKey, readout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [card addSubview:readout];
+    }
+    readout.text = [NSString stringWithFormat:@" %@ ", stage];
+    CGSize fit = [readout sizeThatFits:CGSizeMake(card.bounds.size.width - 8.0, 200.0)];
+    readout.frame = CGRectMake(4.0, 4.0, MIN(fit.width, card.bounds.size.width - 8.0), fit.height);
+    readout.layer.zPosition = 600.0;
+}
+
+// If both renderers fail, at least show the system's own frosted material.
+static void YGLInstallBlurFallback(UIView *card) {
+    if (card == nil) return;
+    UIVisualEffectView *blur = objc_getAssociatedObject(card, &kYGLBlurFallbackKey);
+    if (blur == nil) {
+        blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemMaterial]];
+        blur.userInteractionEnabled = NO;
+        blur.layer.masksToBounds = YES;
+        objc_setAssociatedObject(card, &kYGLBlurFallbackKey, blur, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [card insertSubview:blur atIndex:0];
+    }
+    blur.hidden = NO;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    blur.frame = card.bounds;
+    blur.layer.cornerRadius = YuGlassAlertCardRadius(card.bounds.size);
+    if (@available(iOS 13.0, *)) {
+        blur.layer.cornerCurve = kCACornerCurveContinuous;
+    }
+    [CATransaction commit];
+    YGLMountGlassAbovePanel(card, blur.layer);
 }
 
 #pragma mark - Public
@@ -389,7 +446,16 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
         const CGFloat snapshotScale = metalState > 0 ? MAX(1.0, cardScale * 0.25)
                                      : (metalState < 0 ? 2.0 : 1.5);
         UIImage *snapshot = YGLSnapshotBehindCard(card, snapshotScale);
-        if (snapshot == nil || !YGLImageHasContent(snapshot.CGImage)) return;
+        if (snapshot == nil) {
+            YGLReportStage(card, @"snapshot=nil");
+            YGLInstallBlurFallback(card);
+            return;
+        }
+        if (!YGLImageHasContent(snapshot.CGImage)) {
+            YGLReportStage(card, @"snapshot=black");
+            YGLInstallBlurFallback(card);
+            return;
+        }
         CGImageRetain(snapshot.CGImage);
 
         const CGFloat radius = YuGlassAlertCardRadius(cardSize);
@@ -414,6 +480,12 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
 
             if (body == NULL) {
                 if (refraction != NULL) CGImageRelease(refraction);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    UIView *c = weakCard;
+                    if (c == nil) return;
+                    YGLReportStage(c, [NSString stringWithFormat:@"render=fail (metal=%d)", metalState]);
+                    YGLInstallBlurFallback(c);
+                });
                 return;
             }
 
@@ -509,6 +581,9 @@ void YuGlassAlertApplyGlassBackdrop(UIView *view) {
                 }
 
                 [CATransaction commit];
+
+                YGLReportStage(c, [NSString stringWithFormat:@"ok %@ %.0fx%.0f",
+                                   usedMetal ? @"metal" : @"ci", cardSize.width, cardSize.height]);
 
                 objc_setAssociatedObject(c, &kYGLGlassStateKey, key,
                                          OBJC_ASSOCIATION_RETAIN_NONATOMIC);
