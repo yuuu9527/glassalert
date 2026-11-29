@@ -2,12 +2,14 @@
 
 #import "YuGlassAlertConfig.h"
 #import "YuGlassAlertLiquid.h"
+#import "YuGlassAlertGlass.h"
 
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
 
 // iOS 26 button metrics (points).
 static const CGFloat kYGLPillInsetX = 12.0;
+static const CGFloat kYGLPillBottomInset = 14.0;
 static const CGFloat kYGLWideCardWidth = 328.0;
 static const CGFloat kYGLPillGap = 10.0;
 static const CGFloat kYGLPillExtraHeight = 8.0;
@@ -17,6 +19,7 @@ static const void *kYGLPillSavedFrameKey = &kYGLPillSavedFrameKey;
 static const void *kYGLPillStyledKey = &kYGLPillStyledKey;
 static const void *kYGLPillRimKey = &kYGLPillRimKey;
 static const void *kYGLWideCardKey = &kYGLWideCardKey;
+static const void *kYGLHeightSetKey = &kYGLHeightSetKey;
 
 static const void *kYGLHiddenHairlinesKey = &kYGLHiddenHairlinesKey;
 
@@ -92,8 +95,29 @@ static void YGLRestoreHairlines(UIView *card) {
     objc_setAssociatedObject(card, &kYGLHiddenHairlinesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-// A translucent capsule behind the row's label, plus the same angle-based
-// specular rim the card wears, so the highlight wraps the button.
+// A clear-glass capsule: the backdrop shows straight through (with a faint
+// white lift) instead of a flat fill, so the buttons read like iOS 26 glass.
+static UIImage *YGLPillGlassImage(UIImage *capture, CGRect rect, CGSize size, CGFloat scale, BOOL dark) {
+    CGImageRef source = capture.CGImage;
+    if (source == NULL) return nil;
+    CGRect clipped = CGRectIntersection(rect, CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source)));
+    if (CGRectIsEmpty(clipped)) return nil;
+    CGImageRef crop = CGImageCreateWithImageInRect(source, CGRectIntegral(clipped));
+    if (crop == NULL) return nil;
+
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
+    format.scale = scale;
+    format.opaque = YES;
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
+        CGContextDrawImage(ctx.CGContext, CGRectMake(0, 0, size.width, size.height), crop);
+        [[UIColor colorWithWhite:1.0 alpha:dark ? 0.05 : 0.16] setFill];
+        CGContextFillRect(ctx.CGContext, CGRectMake(0, 0, size.width, size.height));
+    }];
+    CGImageRelease(crop);
+    return image;
+}
+
 static NSCache *YGLRimCache(void) {
     static NSCache *cache;
     static dispatch_once_t once;
@@ -104,7 +128,14 @@ static NSCache *YGLRimCache(void) {
     return cache;
 }
 
-static void YGLStylePill(UIView *actionView, BOOL dark, CGFloat scale) {
+static NSCache *YGLPillGlassCache(void) {
+    static NSCache *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [[NSCache alloc] init]; cache.countLimit = 12; });
+    return cache;
+}
+
+static void YGLStylePill(UIView *actionView, UIView *card, BOOL dark, CGFloat scale) {
     const CGSize size = actionView.bounds.size;
     if (size.width < 8.0 || size.height < 8.0) return;
 
@@ -120,17 +151,36 @@ static void YGLStylePill(UIView *actionView, BOOL dark, CGFloat scale) {
     [CATransaction setDisableActions:YES];
     pill.frame = actionView.layer.bounds;
     pill.cornerRadius = size.height * 0.5;
+    pill.masksToBounds = YES;
     if (@available(iOS 13.0, *)) {
         pill.cornerCurve = kCACornerCurveContinuous;
     }
     pill.borderWidth = 0.5;
-    if (dark) {
-        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10].CGColor;
-        pill.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
+
+    // Prefer the clear-glass snapshot; fall back to a flat fill.
+    UIImage *capture = YuGlassAlertBackdropCapture(card);
+    CGRect windowRect = [actionView convertRect:actionView.bounds toView:actionView.window];
+    NSString *glassKey = [NSString stringWithFormat:@"%.0f,%.0f,%.0f,%.0f@%.1f_%d",
+                          windowRect.origin.x, windowRect.origin.y, size.width, size.height, scale, dark ? 1 : 0];
+    if (capture != nil && capture.CGImage != NULL) {
+        id cached = [YGLPillGlassCache() objectForKey:glassKey];
+        if (cached == nil) {
+            UIImage *glass = YGLPillGlassImage(capture, windowRect, size, scale, dark);
+            if (glass != nil) {
+                cached = (__bridge id)glass.CGImage;
+                [YGLPillGlassCache() setObject:cached forKey:glassKey];
+            }
+        }
+        pill.contents = cached;
+        pill.contentsScale = scale;
+        pill.backgroundColor = [UIColor clearColor].CGColor;
     } else {
-        pill.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55].CGColor;
-        pill.borderColor = [UIColor colorWithWhite:1.0 alpha:0.80].CGColor;
+        pill.contents = nil;
+        pill.backgroundColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.10].CGColor
+                                   : [UIColor colorWithWhite:1.0 alpha:0.55].CGColor;
     }
+    pill.borderColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.22].CGColor
+                            : [UIColor colorWithWhite:1.0 alpha:0.85].CGColor;
     [CATransaction commit];
 
     CALayer *rim = objc_getAssociatedObject(actionView, &kYGLPillRimKey);
@@ -169,6 +219,36 @@ static void YGLRestoreFrame(UIView *actionView) {
     if (saved != nil) {
         actionView.frame = [saved CGRectValue];
         objc_setAssociatedObject(actionView, &kYGLPillSavedFrameKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+// Moving two stacked rows side by side frees a row of vertical space; drop the
+// card's height so the buttons sit just under the message like iOS 26.
+static void YGLShrinkCard(UIView *card, CGFloat shrinkBy) {
+    if (shrinkBy < 1.0 || card == nil) return;
+    if (objc_getAssociatedObject(card, &kYGLHeightSetKey) != nil) return;
+    objc_setAssociatedObject(card, &kYGLHeightSetKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    NSMutableArray<NSLayoutConstraint *> *pool = [NSMutableArray array];
+    if (card.constraints.count > 0) [pool addObjectsFromArray:card.constraints];
+    if (card.superview.constraints.count > 0) [pool addObjectsFromArray:card.superview.constraints];
+
+    BOOL changed = NO;
+    for (NSLayoutConstraint *constraint in pool) {
+        BOOL height = (constraint.firstItem == card && constraint.firstAttribute == NSLayoutAttributeHeight) ||
+                      (constraint.secondItem == card && constraint.secondAttribute == NSLayoutAttributeHeight);
+        if (!height) continue;
+        const CGFloat next = constraint.constant - shrinkBy;
+        if (constraint.constant > 60.0 && constraint.constant < 500.0 && next > 60.0) {
+            constraint.constant = next;
+            changed = YES;
+        }
+    }
+    if (!changed) {
+        NSLayoutConstraint *heightConstraint =
+            [card.heightAnchor constraintEqualToConstant:MAX(60.0, CGRectGetHeight(card.bounds) - shrinkBy)];
+        heightConstraint.priority = 999.0;
+        heightConstraint.active = YES;
     }
 }
 
@@ -244,7 +324,7 @@ void YuGlassAlertApplyLayout(UIView *card) {
     if (actions.count != 2) {
         // One row, or three and more: keep UIKit's stacking, just capsule each row.
         for (UIView *actionView in actions) {
-            YGLStylePill(actionView, dark, scale);
+            YGLStylePill(actionView, card, dark, scale);
         }
         return;
     }
@@ -253,14 +333,18 @@ void YuGlassAlertApplyLayout(UIView *card) {
     UIView *bottom = actions[1];
     UIView *container = bottom.superview;
     if (container == nil || top.superview != container) {
-        for (UIView *actionView in actions) YGLStylePill(actionView, dark, scale);
+        for (UIView *actionView in actions) YGLStylePill(actionView, card, dark, scale);
         return;
     }
     if (objc_getAssociatedObject(bottom, &kYGLPillSavedFrameKey) == nil) {
-        objc_setAssociatedObject(bottom, &kYGLPillSavedFrameKey, [NSValue valueWithCGRect:bottom.frame],
+        const CGRect originalTop = top.frame;
+        const CGRect originalBottom = bottom.frame;
+        objc_setAssociatedObject(bottom, &kYGLPillSavedFrameKey, [NSValue valueWithCGRect:originalBottom],
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(top, &kYGLPillSavedFrameKey, [NSValue valueWithCGRect:top.frame],
+        objc_setAssociatedObject(top, &kYGLPillSavedFrameKey, [NSValue valueWithCGRect:originalTop],
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        const CGFloat freed = CGRectGetMinY(originalBottom) - CGRectGetMinY(originalTop);
+        YGLShrinkCard(card, freed);
     }
 
     const CGRect bottomInCard = [bottom convertRect:bottom.bounds toView:card];
@@ -270,7 +354,7 @@ void YuGlassAlertApplyLayout(UIView *card) {
 
     const CGFloat pillWidth = (size.width - 2.0 * kYGLPillInsetX - kYGLPillGap) * 0.5;
     if (pillWidth < 40.0) return;
-    const CGFloat pillY = size.height - kYGLPillInsetX - pillHeight;
+    const CGFloat pillY = size.height - kYGLPillBottomInset - pillHeight;
 
     CGRect leftInCard = CGRectMake(kYGLPillInsetX, pillY, pillWidth, pillHeight);
     CGRect rightInCard = CGRectMake(kYGLPillInsetX + pillWidth + kYGLPillGap, pillY, pillWidth, pillHeight);
@@ -284,6 +368,6 @@ void YuGlassAlertApplyLayout(UIView *card) {
     bottom.frame = right;
     [CATransaction commit];
 
-    YGLStylePill(top, dark, scale);
-    YGLStylePill(bottom, dark, scale);
+    YGLStylePill(top, card, dark, scale);
+    YGLStylePill(bottom, card, dark, scale);
 }

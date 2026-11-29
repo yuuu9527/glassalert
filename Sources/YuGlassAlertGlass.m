@@ -526,6 +526,10 @@ void YuGlassAlertTeardownGlass(UIView *view) {
     objc_setAssociatedObject(view, &kYGLHiddenBackgroundKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+UIImage *YuGlassAlertBackdropCapture(UIView *card) {
+    return objc_getAssociatedObject(card, &kYGLScreenCaptureKey);
+}
+
 void YuGlassAlertApplyGlassBackdrop(UIView *view) {
     if (view == nil || view.window == nil) return;
 
