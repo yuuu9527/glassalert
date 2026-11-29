@@ -64,21 +64,22 @@ static NSArray<UIView *> *YGLCollectActionViews(UIView *card) {
     return found;
 }
 
-// Separator hairlines between the rows, and the row backgrounds UIKit draws.
+// Separator hairlines between the rows: any thin line across the card.
 static void YGLHideHairlines(UIView *card) {
-    if (objc_getAssociatedObject(card, &kYGLHiddenHairlinesKey) != nil) return;
+    NSMutableArray<UIView *> *hidden =
+        [objc_getAssociatedObject(card, &kYGLHiddenHairlinesKey) mutableCopy] ?: [NSMutableArray array];
+    const CGFloat cardWidth = CGRectGetWidth(card.bounds);
+    if (cardWidth < 40.0) return;
 
-    NSMutableArray<UIView *> *hidden = [NSMutableArray array];
     NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:card];
     NSUInteger guard = 0;
-    const CGFloat cardWidth = CGRectGetWidth(card.bounds);
     while (queue.count > 0 && guard++ < 800) {
         UIView *view = queue.firstObject;
         [queue removeObjectAtIndex:0];
         for (UIView *sub in view.subviews) {
             const CGFloat h = CGRectGetHeight(sub.bounds);
             const CGFloat w = CGRectGetWidth(sub.bounds);
-            if (h > 0.0 && h <= 1.2 && w >= cardWidth * 0.5 && sub.hidden == NO) {
+            if (!sub.hidden && h > 0.0 && h <= 1.5 && w >= cardWidth * 0.2) {
                 sub.hidden = YES;
                 [hidden addObject:sub];
                 continue;
@@ -95,29 +96,6 @@ static void YGLRestoreHairlines(UIView *card) {
     objc_setAssociatedObject(card, &kYGLHiddenHairlinesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-// A clear-glass capsule: the backdrop shows straight through (with a faint
-// white lift) instead of a flat fill, so the buttons read like iOS 26 glass.
-static UIImage *YGLPillGlassImage(UIImage *capture, CGRect rect, CGSize size, CGFloat scale, BOOL dark) {
-    CGImageRef source = capture.CGImage;
-    if (source == NULL) return nil;
-    CGRect clipped = CGRectIntersection(rect, CGRectMake(0, 0, CGImageGetWidth(source), CGImageGetHeight(source)));
-    if (CGRectIsEmpty(clipped)) return nil;
-    CGImageRef crop = CGImageCreateWithImageInRect(source, CGRectIntegral(clipped));
-    if (crop == NULL) return nil;
-
-    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat defaultFormat];
-    format.scale = scale;
-    format.opaque = YES;
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
-    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *ctx) {
-        CGContextDrawImage(ctx.CGContext, CGRectMake(0, 0, size.width, size.height), crop);
-        [[UIColor colorWithWhite:1.0 alpha:dark ? 0.05 : 0.16] setFill];
-        CGContextFillRect(ctx.CGContext, CGRectMake(0, 0, size.width, size.height));
-    }];
-    CGImageRelease(crop);
-    return image;
-}
-
 static NSCache *YGLRimCache(void) {
     static NSCache *cache;
     static dispatch_once_t once;
@@ -128,11 +106,25 @@ static NSCache *YGLRimCache(void) {
     return cache;
 }
 
-static NSCache *YGLPillGlassCache(void) {
-    static NSCache *cache;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ cache = [[NSCache alloc] init]; cache.countLimit = 12; });
-    return cache;
+static UILabel *YGLFindLabel(UIView *view) {
+    if ([view isKindOfClass:[UILabel class]]) return (UILabel *)view;
+    for (UIView *sub in view.subviews) {
+        UILabel *found = YGLFindLabel(sub);
+        if (found != nil) return found;
+    }
+    return nil;
+}
+
+// 2 = destructive, 1 = cancel, 0 = default, -1 = unknown.
+static NSInteger YGLActionStyle(UIView *actionView) {
+    @try {
+        id action = [actionView valueForKey:@"_action"];
+        if (action != nil && [action respondsToSelector:NSSelectorFromString(@"style")]) {
+            return [[action valueForKey:@"style"] integerValue];
+        }
+    } @catch (NSException *exception) {
+    }
+    return -1;
 }
 
 static void YGLStylePill(UIView *actionView, UIView *card, BOOL dark, CGFloat scale) {
@@ -157,30 +149,32 @@ static void YGLStylePill(UIView *actionView, UIView *card, BOOL dark, CGFloat sc
     }
     pill.borderWidth = 0.5;
 
-    // Prefer the clear-glass snapshot; fall back to a flat fill.
-    UIImage *capture = YuGlassAlertBackdropCapture(card);
-    CGRect windowRect = [actionView convertRect:actionView.bounds toView:actionView.window];
-    NSString *glassKey = [NSString stringWithFormat:@"%.0f,%.0f,%.0f,%.0f@%.1f_%d",
-                          windowRect.origin.x, windowRect.origin.y, size.width, size.height, scale, dark ? 1 : 0];
-    if (capture != nil && capture.CGImage != NULL) {
-        id cached = [YGLPillGlassCache() objectForKey:glassKey];
-        if (cached == nil) {
-            UIImage *glass = YGLPillGlassImage(capture, windowRect, size, scale, dark);
-            if (glass != nil) {
-                cached = (__bridge id)glass.CGImage;
-                [YGLPillGlassCache() setObject:cached forKey:glassKey];
-            }
+    // iOS 26 colours: cancel light blue, destructive red, white labels.
+    NSInteger style = YGLActionStyle(actionView);
+    UILabel *label = YGLFindLabel(actionView);
+    BOOL destructive = (style == 2);
+    if (style < 0 && label != nil && label.textColor != nil) {
+        CGFloat r = 0, g = 0, b = 0, a = 0;
+        if ([label.textColor getRed:&r green:&g blue:&b alpha:&a] && r > 0.5 && g < 0.45 && b < 0.45) {
+            destructive = YES;
         }
-        pill.contents = cached;
-        pill.contentsScale = scale;
-        pill.backgroundColor = [UIColor clearColor].CGColor;
-    } else {
-        pill.contents = nil;
-        pill.backgroundColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.10].CGColor
-                                   : [UIColor colorWithWhite:1.0 alpha:0.55].CGColor;
     }
-    pill.borderColor = dark ? [UIColor colorWithWhite:1.0 alpha:0.22].CGColor
-                            : [UIColor colorWithWhite:1.0 alpha:0.85].CGColor;
+    UIColor *fill = destructive
+        ? [UIColor colorWithRed:0.93 green:0.30 blue:0.27 alpha:1.0]
+        : [UIColor colorWithRed:0.36 green:0.61 blue:0.96 alpha:1.0];
+
+    pill.contents = nil;
+    pill.backgroundColor = fill.CGColor;
+    if (label != nil) {
+        if (label.attributedText.length > 0) {
+            NSMutableAttributedString *text = [label.attributedText mutableCopy];
+            [text addAttribute:NSForegroundColorAttributeName value:[UIColor whiteColor]
+                         range:NSMakeRange(0, text.length)];
+            label.attributedText = text;
+        }
+        label.textColor = [UIColor whiteColor];
+    }
+    pill.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
     [CATransaction commit];
 
     CALayer *rim = objc_getAssociatedObject(actionView, &kYGLPillRimKey);
