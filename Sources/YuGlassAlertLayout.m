@@ -10,6 +10,7 @@
 // iOS 26 button metrics (points).
 static const CGFloat kYGLPillInsetX = 12.0;
 static const CGFloat kYGLPillBottomInset = 18.0;
+static const CGFloat kYGLContentInset = 18.0;
 static const CGFloat kYGLWideCardWidth = 328.0;
 static const CGFloat kYGLPillGap = 16.0;
 static const CGFloat kYGLPillExtraHeight = 8.0;
@@ -110,6 +111,46 @@ static void YGLRestoreHairlines(UIView *card) {
     NSArray<UIView *> *hidden = objc_getAssociatedObject(card, &kYGLHiddenHairlinesKey);
     for (UIView *view in hidden) view.hidden = NO;
     objc_setAssociatedObject(card, &kYGLHiddenHairlinesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+// UIKit sized the labels for the old, narrower card, so they keep a wide side
+// margin after the widening; hand them the extra width.
+static void YGLSpanContent(UIView *card) {
+    const CGFloat cardWidth = CGRectGetWidth(card.bounds);
+    if (cardWidth < 100.0) return;
+    const CGFloat target = cardWidth - 2.0 * kYGLContentInset;
+    if (target < 80.0) return;
+
+    NSMutableArray<UILabel *> *labels = [NSMutableArray array];
+    NSMutableArray<UIView *> *queue = [NSMutableArray arrayWithObject:card];
+    NSUInteger guard = 0;
+    while (queue.count > 0 && guard++ < 800) {
+        UIView *view = queue.firstObject;
+        [queue removeObjectAtIndex:0];
+        for (UIView *sub in view.subviews) {
+            if ([sub isKindOfClass:[UILabel class]]) {
+                [labels addObject:(UILabel *)sub];
+            } else {
+                [queue addObject:sub];
+            }
+        }
+    }
+
+    for (UILabel *label in labels) {
+        if (label.preferredMaxLayoutWidth != target) label.preferredMaxLayoutWidth = target;
+
+        NSMutableArray<NSLayoutConstraint *> *pool = [NSMutableArray array];
+        if (label.constraints.count > 0) [pool addObjectsFromArray:label.constraints];
+        if (label.superview.constraints.count > 0) [pool addObjectsFromArray:label.superview.constraints];
+        for (NSLayoutConstraint *constraint in pool) {
+            const BOOL width =
+                (constraint.firstItem == label && constraint.firstAttribute == NSLayoutAttributeWidth) ||
+                (constraint.secondItem == label && constraint.secondAttribute == NSLayoutAttributeWidth);
+            if (width && constraint.constant > 60.0 && constraint.constant < cardWidth + 40.0) {
+                constraint.constant = target;
+            }
+        }
+    }
 }
 
 static BOOL YGLLayoutHasContent(UIView *view) {
@@ -336,6 +377,7 @@ void YuGlassAlertApplyLayout(UIView *card) {
 
     YGLHideHairlines(card);
     YGLWidenCard(card);
+    YGLSpanContent(card);
 
     if (actions.count != 2) {
         // One row, or three and more: keep UIKit's stacking, just capsule each row.
