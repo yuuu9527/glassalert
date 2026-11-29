@@ -109,8 +109,8 @@ static void YGLRestoreHairlines(UIView *card) {
     objc_setAssociatedObject(card, &kYGLHiddenHairlinesKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
-// UIKit sized the labels for the old, narrower card, so they keep a wide side
-// margin after the widening; hand them the extra width.
+// UIKit sized the labels for the old, narrower card (and they sit in a padded
+// container), so give them the full width by hand: width, height and position.
 static void YGLSpanContent(UIView *card) {
     const CGFloat cardWidth = CGRectGetWidth(card.bounds);
     if (cardWidth < 100.0) return;
@@ -133,30 +133,24 @@ static void YGLSpanContent(UIView *card) {
     }
 
     for (UILabel *label in labels) {
-        if (label.preferredMaxLayoutWidth != target) label.preferredMaxLayoutWidth = target;
+        UIView *parent = label.superview;
+        if (parent == nil || label.hidden) continue;
 
-        NSMutableArray<NSLayoutConstraint *> *pool = [NSMutableArray array];
-        if (label.constraints.count > 0) [pool addObjectsFromArray:label.constraints];
-        if (label.superview.constraints.count > 0) [pool addObjectsFromArray:label.superview.constraints];
-        for (NSLayoutConstraint *constraint in pool) {
-            const BOOL first = (constraint.firstItem == label);
-            const BOOL second = (constraint.secondItem == label);
-            if (!first && !second) continue;
-            const NSLayoutAttribute attribute = first ? constraint.firstAttribute : constraint.secondAttribute;
-
-            if (attribute == NSLayoutAttributeWidth && constraint.constant > 60.0 &&
-                constraint.constant < cardWidth + 40.0) {
-                constraint.constant = target;
-            } else if (attribute == NSLayoutAttributeLeading || attribute == NSLayoutAttributeLeft) {
-                if (fabs(constraint.constant) < 80.0) {
-                    constraint.constant = first ? kYGLContentInset : -kYGLContentInset;
-                }
-            } else if (attribute == NSLayoutAttributeTrailing || attribute == NSLayoutAttributeRight) {
-                if (fabs(constraint.constant) < 80.0) {
-                    constraint.constant = first ? -kYGLContentInset : kYGLContentInset;
-                }
-            }
+        for (UIView *ancestor = parent; ancestor != nil && ancestor != card; ancestor = ancestor.superview) {
+            ancestor.clipsToBounds = NO;
         }
+
+        const CGRect currentInCard = [label convertRect:label.bounds toView:card];
+        CGSize fit = [label sizeThatFits:CGSizeMake(target, 10000.0)];
+        if (fit.width > target) fit.width = target;
+        if (fit.height < 8.0) fit.height = currentInCard.size.height;
+
+        CGRect wanted = CGRectMake(kYGLContentInset, currentInCard.origin.y, target, fit.height);
+        CGRect frame = [card convertRect:wanted toView:parent];
+        if (!CGRectEqualToRect(CGRectIntegral(label.frame), CGRectIntegral(frame))) {
+            label.frame = frame;
+        }
+        label.preferredMaxLayoutWidth = target;
     }
 }
 
@@ -187,36 +181,6 @@ static NSInteger YGLActionStyle(UIView *actionView) {
     } @catch (NSException *exception) {
     }
     return -1;
-}
-
-// The rows carry a fixed height and a bottom constraint, so a plain frame
-// change is undone on the next pass; move the constraints instead.
-static void YGLPinActionView(UIView *actionView, UIView *card, CGFloat height, CGFloat bottomInset) {
-    NSMutableArray<NSLayoutConstraint *> *pool = [NSMutableArray array];
-    if (actionView.constraints.count > 0) [pool addObjectsFromArray:actionView.constraints];
-    UIView *container = actionView.superview;
-    if (container.constraints.count > 0) [pool addObjectsFromArray:container.constraints];
-    if (card.constraints.count > 0) [pool addObjectsFromArray:card.constraints];
-
-    for (NSLayoutConstraint *constraint in pool) {
-        const BOOL involves = (constraint.firstItem == actionView || constraint.secondItem == actionView);
-        if (!involves) continue;
-
-        const BOOL heightRule =
-            (constraint.firstItem == actionView && constraint.firstAttribute == NSLayoutAttributeHeight) ||
-            (constraint.secondItem == actionView && constraint.secondAttribute == NSLayoutAttributeHeight);
-        if (heightRule && constraint.constant > 20.0 && constraint.constant < 120.0) {
-            constraint.constant = height;
-        }
-
-        const BOOL bottomRule =
-            (constraint.firstItem == actionView && constraint.firstAttribute == NSLayoutAttributeBottom) ||
-            (constraint.secondItem == actionView && constraint.secondAttribute == NSLayoutAttributeBottom);
-        if (bottomRule) {
-            if (constraint.firstItem == actionView) constraint.constant = -bottomInset;
-            else constraint.constant = bottomInset;
-        }
-    }
 }
 
 // Cancel: light blue. Destructive: red. Both with white labels, no white rim.
@@ -406,13 +370,21 @@ void YuGlassAlertApplyLayout(UIView *card) {
         if (![sibling ygl_isActionView] && YGLLayoutHasContent(sibling) == NO) sibling.hidden = YES;
     }
 
-    YGLPinActionView(top, card, pillHeight, bottomInset);
-    YGLPinActionView(bottom, card, pillHeight, bottomInset);
-
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    top.frame = left;
-    bottom.frame = right;
+    // Width/x via frame (unconstrained, sticks); y via a pure translation
+    // transform so Auto Layout cannot pull the rows back to the bottom.
+    CGRect topFrame = top.frame;
+    topFrame.origin.x = left.origin.x;
+    topFrame.size.width = left.size.width;
+    top.frame = topFrame;
+    top.transform = CGAffineTransformMakeTranslation(0, left.origin.y - topFrame.origin.y);
+
+    CGRect bottomFrame = bottom.frame;
+    bottomFrame.origin.x = right.origin.x;
+    bottomFrame.size.width = right.size.width;
+    bottom.frame = bottomFrame;
+    bottom.transform = CGAffineTransformMakeTranslation(0, right.origin.y - bottomFrame.origin.y);
     [CATransaction commit];
 
     YGLStylePill(top, card, dark, scale);
