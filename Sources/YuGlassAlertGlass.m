@@ -24,7 +24,7 @@ static const void *kYGLScrimLayerKey        = &kYGLScrimLayerKey;
 static const void *kYGLGlassStateKey        = &kYGLGlassStateKey;
 static const void *kYGLGlassPendingKey      = &kYGLGlassPendingKey;
 static const void *kYGLHiddenBackgroundKey  = &kYGLHiddenBackgroundKey;
-static const void *kYGLStageLabelKey        = &kYGLStageLabelKey;
+
 static const void *kYGLBlurFallbackKey      = &kYGLBlurFallbackKey;
 static const void *kYGLScreenCaptureKey     = &kYGLScreenCaptureKey;
 
@@ -400,9 +400,8 @@ static void YGLMountGlassAbovePanel(UIView *card, CALayer *container) {
         UIView *view = queue.firstObject;
         [queue removeObjectAtIndex:0];
         UIView *fallbackView = objc_getAssociatedObject(card, &kYGLBlurFallbackKey);
-        UIView *stageView = objc_getAssociatedObject(card, &kYGLStageLabelKey);
         for (UIView *sub in view.subviews) {
-            if (sub == fallbackView || sub == stageView) continue;
+            if (sub == fallbackView) continue;
             // A blur the alert carries itself (even around the content) goes first.
             if ([sub isKindOfClass:[UIVisualEffectView class]]) {
                 UIVisualEffectView *effectView = (UIVisualEffectView *)sub;
@@ -446,8 +445,6 @@ static void YGLMountGlassAbovePanel(UIView *card, CALayer *container) {
     // Our own surfaces: the glass sits under the content, the readout above it.
     UIView *fallback = objc_getAssociatedObject(card, &kYGLBlurFallbackKey);
     if (fallback != nil) fallback.layer.zPosition = 400.0;
-    UIView *readout = objc_getAssociatedObject(card, &kYGLStageLabelKey);
-    if (readout != nil) readout.layer.zPosition = 600.0;
 
     NSDictionary *state = @{ @"hidden": hidden, @"colours": savedColours, @"effects": savedEffects };
     objc_setAssociatedObject(card, &kYGLHiddenBackgroundKey, state,
@@ -459,25 +456,9 @@ static void YGLMountGlassAbovePanel(UIView *card, CALayer *container) {
 #pragma mark - Diagnostics and last-resort glass
 
 static void YGLReportStage(UIView *card, NSString *stage) {
-    if (card == nil || stage.length == 0) return;
+    if (stage.length == 0) return;
     NSLog(@"[GlassAlert] %@", stage);
-    if (card.window == nil) return;
-
-    UILabel *readout = objc_getAssociatedObject(card, &kYGLStageLabelKey);
-    if (readout == nil) {
-        readout = [[UILabel alloc] init];
-        readout.font = [UIFont monospacedSystemFontOfSize:10.0 weight:UIFontWeightBold];
-        readout.textColor = [UIColor colorWithRed:1.0 green:0.0 blue:0.8 alpha:1.0];
-        readout.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.7];
-        readout.userInteractionEnabled = NO;
-        readout.numberOfLines = 0;
-        objc_setAssociatedObject(card, &kYGLStageLabelKey, readout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [card addSubview:readout];
-    }
-    readout.text = [NSString stringWithFormat:@" %@ ", stage];
-    CGSize fit = [readout sizeThatFits:CGSizeMake(card.bounds.size.width - 8.0, 200.0)];
-    readout.frame = CGRectMake(4.0, 4.0, MIN(fit.width, card.bounds.size.width - 8.0), fit.height);
-    readout.layer.zPosition = 600.0;
+    (void)card;
 }
 
 // If both renderers fail, at least show the system's own frosted material.
