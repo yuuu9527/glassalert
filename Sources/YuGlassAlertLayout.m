@@ -8,12 +8,8 @@
 #import <QuartzCore/QuartzCore.h>
 
 // iOS 26 button metrics (points).
-static const CGFloat kYGLPillInsetX = 12.0;
-static const CGFloat kYGLPillBottomInset = 18.0;
-static const CGFloat kYGLContentInset = 18.0;
+static const CGFloat kYGLContentInset = 15.0;
 static const CGFloat kYGLWideCardWidth = 328.0;
-static const CGFloat kYGLPillGap = 16.0;
-static const CGFloat kYGLPillExtraHeight = 8.0;
 
 static const void *kYGLPillLayerKey = &kYGLPillLayerKey;
 static const void *kYGLPillSavedFrameKey = &kYGLPillSavedFrameKey;
@@ -386,17 +382,19 @@ void YuGlassAlertApplyLayout(UIView *card) {
         (void)originalTop;
     }
 
-    const CGRect bottomInCard = [bottom convertRect:bottom.bounds toView:card];
-    CGFloat pillHeight = CGRectGetHeight(bottomInCard) + kYGLPillExtraHeight;
-    pillHeight = MIN(pillHeight, size.height * 0.34);
-    if (pillHeight < 28.0) pillHeight = 28.0;
+    // iOS 26 proportions, measured off the reference alert: the pills are 31.5%
+    // of the card height, 8% off the bottom, 5% in from the sides.
+    const CGFloat sideInset = MAX(size.width * 0.05, 14.0);
+    const CGFloat pillGap = MAX(size.width * 0.032, 10.0);
+    CGFloat pillHeight = MIN(MAX(size.height * 0.315, 44.0), 58.0);
+    const CGFloat bottomInset = MAX(size.height * 0.08, 10.0);
 
-    const CGFloat pillWidth = (size.width - 2.0 * kYGLPillInsetX - kYGLPillGap) * 0.5;
+    const CGFloat pillWidth = (size.width - 2.0 * sideInset - pillGap) * 0.5;
     if (pillWidth < 40.0) return;
-    const CGFloat pillY = size.height - kYGLPillBottomInset - pillHeight;
+    const CGFloat pillY = size.height - bottomInset - pillHeight;
 
-    CGRect leftInCard = CGRectMake(kYGLPillInsetX, pillY, pillWidth, pillHeight);
-    CGRect rightInCard = CGRectMake(kYGLPillInsetX + pillWidth + kYGLPillGap, pillY, pillWidth, pillHeight);
+    CGRect leftInCard = CGRectMake(sideInset, pillY, pillWidth, pillHeight);
+    CGRect rightInCard = CGRectMake(sideInset + pillWidth + pillGap, pillY, pillWidth, pillHeight);
 
     CGRect left = [card convertRect:leftInCard toView:container];
     CGRect right = [card convertRect:rightInCard toView:container];
@@ -408,9 +406,8 @@ void YuGlassAlertApplyLayout(UIView *card) {
         if (![sibling ygl_isActionView] && YGLLayoutHasContent(sibling) == NO) sibling.hidden = YES;
     }
 
-    const CGFloat fixedHeight = MAX(pillHeight, 44.0);
-    YGLPinActionView(top, card, fixedHeight, kYGLPillBottomInset);
-    YGLPinActionView(bottom, card, fixedHeight, kYGLPillBottomInset);
+    YGLPinActionView(top, card, pillHeight, bottomInset);
+    YGLPinActionView(bottom, card, pillHeight, bottomInset);
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
