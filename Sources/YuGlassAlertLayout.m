@@ -295,7 +295,28 @@ void YuGlassAlertTeardownLayout(UIView *card) {
     YGLRestoreHairlines(card);
 }
 
+static const void *kYGLPendingLayoutKey = &kYGLPendingLayoutKey;
+
+static void YGLApplyLayoutNow(UIView *card);
+
+// Apply at once, then once more after the presentation animation has settled:
+// the alert re-lays out while it animates in, and the last pass has to win.
 void YuGlassAlertApplyLayout(UIView *card) {
+    YGLApplyLayoutNow(card);
+
+    const NSInteger generation = [objc_getAssociatedObject(card, &kYGLPendingLayoutKey) integerValue] + 1;
+    objc_setAssociatedObject(card, &kYGLPendingLayoutKey, @(generation), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UIView *weakCard = card;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        UIView *settled = weakCard;
+        if (settled == nil) return;
+        if ([objc_getAssociatedObject(settled, &kYGLPendingLayoutKey) integerValue] != generation) return;
+        YGLApplyLayoutNow(settled);
+    });
+}
+
+static void YGLApplyLayoutNow(UIView *card) {
     if (card == nil || card.window == nil) return;
 
     if (!YGLiOS26ButtonsEnabled()) {
@@ -374,17 +395,23 @@ void YuGlassAlertApplyLayout(UIView *card) {
     [CATransaction setDisableActions:YES];
     // Width/x via frame (unconstrained, sticks); y via a pure translation
     // transform so Auto Layout cannot pull the rows back to the bottom.
+    top.transform = CGAffineTransformIdentity;
     CGRect topFrame = top.frame;
-    topFrame.origin.x = left.origin.x;
-    topFrame.size.width = left.size.width;
-    top.frame = topFrame;
-    top.transform = CGAffineTransformMakeTranslation(0, left.origin.y - topFrame.origin.y);
+    CGRect topWanted = topFrame;
+    topWanted.origin.x = left.origin.x;
+    topWanted.size.width = left.size.width;
+    if (!CGRectEqualToRect(topFrame, topWanted)) top.frame = topWanted;
+    CGAffineTransform topShift = CGAffineTransformMakeTranslation(0, left.origin.y - topWanted.origin.y);
+    if (!CGAffineTransformEqualToTransform(top.transform, topShift)) top.transform = topShift;
 
+    bottom.transform = CGAffineTransformIdentity;
     CGRect bottomFrame = bottom.frame;
-    bottomFrame.origin.x = right.origin.x;
-    bottomFrame.size.width = right.size.width;
-    bottom.frame = bottomFrame;
-    bottom.transform = CGAffineTransformMakeTranslation(0, right.origin.y - bottomFrame.origin.y);
+    CGRect bottomWanted = bottomFrame;
+    bottomWanted.origin.x = right.origin.x;
+    bottomWanted.size.width = right.size.width;
+    if (!CGRectEqualToRect(bottomFrame, bottomWanted)) bottom.frame = bottomWanted;
+    CGAffineTransform bottomShift = CGAffineTransformMakeTranslation(0, right.origin.y - bottomWanted.origin.y);
+    if (!CGAffineTransformEqualToTransform(bottom.transform, bottomShift)) bottom.transform = bottomShift;
     [CATransaction commit];
 
     YGLStylePill(top, card, dark, scale);
