@@ -16,6 +16,8 @@ static const void *kYGLPillSavedFrameKey = &kYGLPillSavedFrameKey;
 static const void *kYGLWideCardKey = &kYGLWideCardKey;
 
 static const void *kYGLHiddenHairlinesKey = &kYGLHiddenHairlinesKey;
+static const void *kYGLPillHostKey = &kYGLPillHostKey;
+static const void *kYGLGroupHeightKey = &kYGLGroupHeightKey;
 
 @implementation UIView (YuGlassAlertLayoutAccess)
 
@@ -239,6 +241,79 @@ static void YGLRestoreFrame(UIView *actionView) {
     }
 }
 
+// Auto Layout owns the action group, so writing the action views' frames is
+// futile: the group's layoutSubviews recomputes them on every pass. The fix is
+// to move the action views out of the group and into a plain UIView we own —
+// a plain container never re-lays out its children, so whatever frame we set
+// sticks, while taps keep working because they are still the real action views.
+
+// Deactivate every constraint on `owner` that references `target`.
+static void YGLSeverConstraints(UIView *owner, UIView *target) {
+    if (owner == nil || target == nil) return;
+    NSMutableArray<NSLayoutConstraint *> *kill = [NSMutableArray array];
+    for (NSLayoutConstraint *constraint in owner.constraints) {
+        if (constraint.firstItem == target || constraint.secondItem == target) [kill addObject:constraint];
+    }
+    for (NSLayoutConstraint *constraint in kill) {
+        @try { constraint.active = NO; } @catch (NSException *exception) { }
+    }
+}
+
+static void YGLMakeFrameDriven(UIView *view) {
+    view.translatesAutoresizingMaskIntoConstraints = YES;
+    view.autoresizingMask = UIViewAutoresizingNone;
+    for (NSLayoutConstraint *constraint in view.constraints) {
+        if ((constraint.firstItem == view && (constraint.firstAttribute == NSLayoutAttributeWidth ||
+                                              constraint.firstAttribute == NSLayoutAttributeHeight)) ||
+            (constraint.secondItem == view && (constraint.secondAttribute == NSLayoutAttributeWidth ||
+                                               constraint.secondAttribute == NSLayoutAttributeHeight))) {
+            constraint.priority = 1.0;
+        }
+    }
+}
+
+// Move the action views into a host we control, once. The group keeps its
+// height (a locked height constraint) so the card does not collapse.
+static UIView *YGLEnsurePillHost(UIView *card, UIView *group, NSArray<UIView *> *actions,
+                                 CGRect groupRectInCard) {
+    UIView *host = objc_getAssociatedObject(card, &kYGLPillHostKey);
+    if (host == nil) {
+        host = [[UIView alloc] initWithFrame:card.bounds];
+        host.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        host.autoresizesSubviews = NO;
+        host.translatesAutoresizingMaskIntoConstraints = YES;
+        host.clipsToBounds = NO;
+        host.userInteractionEnabled = YES;
+        host.layer.zPosition = 600.0;
+        objc_setAssociatedObject(card, &kYGLPillHostKey, host, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        [card addSubview:host];
+        [card bringSubviewToFront:host];
+
+        const CGFloat groupHeight = CGRectGetHeight(groupRectInCard);
+        if (groupHeight > 1.0 && objc_getAssociatedObject(group, &kYGLGroupHeightKey) == nil) {
+            objc_setAssociatedObject(group, &kYGLGroupHeightKey, @(groupHeight), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            NSLayoutConstraint *heightConstraint =
+                [group.heightAnchor constraintEqualToConstant:groupHeight];
+            heightConstraint.priority = 999.0;
+            heightConstraint.active = YES;
+        }
+    }
+
+    host.frame = card.bounds;
+
+    for (UIView *actionView in actions) {
+        if (actionView.superview == host) continue;
+        UIView *oldParent = actionView.superview;
+        YGLSeverConstraints(actionView, actionView);
+        if (oldParent != nil) YGLSeverConstraints(oldParent, actionView);
+        YGLSeverConstraints(group, actionView);
+        [actionView removeFromSuperview];
+        [host addSubview:actionView];
+        YGLMakeFrameDriven(actionView);
+    }
+    return host;
+}
+
 // The iOS 26 alert is wider than the iOS 16 one; nudge whatever width
 // constraint already exists, once.
 static void YGLWidenCard(UIView *card) {
@@ -276,6 +351,11 @@ void YuGlassAlertTeardownLayout(UIView *card) {
         CALayer *pill = objc_getAssociatedObject(actionView, &kYGLPillLayerKey);
         [pill removeFromSuperlayer];
         objc_setAssociatedObject(actionView, &kYGLPillLayerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    UIView *host = objc_getAssociatedObject(card, &kYGLPillHostKey);
+    if (host != nil) {
+        [host removeFromSuperview];
+        objc_setAssociatedObject(card, &kYGLPillHostKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     YGLRestoreHairlines(card);
 }
@@ -341,62 +421,37 @@ static void YGLApplyLayoutNow(UIView *card) {
         for (UIView *actionView in actions) YGLStylePill(actionView, card, dark, scale);
         return;
     }
-    if (objc_getAssociatedObject(bottom, &kYGLPillSavedFrameKey) == nil) {
-        const CGRect originalTop = top.frame;
-        const CGRect originalBottom = bottom.frame;
-        objc_setAssociatedObject(bottom, &kYGLPillSavedFrameKey, [NSValue valueWithCGRect:originalBottom],
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        objc_setAssociatedObject(top, &kYGLPillSavedFrameKey, [NSValue valueWithCGRect:originalTop],
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        (void)originalBottom;
-        (void)originalTop;
-    }
 
-    // iOS 26 proportions, measured off the reference alert: the pills are 31.5%
-    // of the card height, 8% off the bottom, 5% in from the sides.
-    const CGFloat sideInset = MAX(size.width * 0.05, 14.0);
-    const CGFloat pillGap = MAX(size.width * 0.032, 10.0);
-    CGFloat pillHeight = MIN(MAX(size.height * 0.315, 44.0), 58.0);
-    const CGFloat bottomInset = MAX(size.height * 0.08, 10.0);
+    // Re-parent into a plain container we own, so Auto Layout cannot keep
+    // pulling the rows back to their original flush position.
+    CGRect groupRect = [container convertRect:container.bounds toView:card];
+    UIView *host = YGLEnsurePillHost(card, container, @[top, bottom], groupRect);
 
+    // Capsules centred inside the button row, with side insets and a gap.
+    const CGFloat sideInset = MAX(size.width * 0.05, 12.0);
+    const CGFloat pillGap = MAX(size.width * 0.03, 8.0);
+    const CGFloat rowHeight = CGRectGetHeight(groupRect);
+    const CGFloat pillHeight = MIN(MAX(rowHeight - 8.0, 34.0), 58.0);
     const CGFloat pillWidth = (size.width - 2.0 * sideInset - pillGap) * 0.5;
     if (pillWidth < 40.0) return;
-    const CGFloat pillY = size.height - bottomInset - pillHeight;
 
+    const CGFloat pillY = CGRectGetMinY(groupRect) + (rowHeight - pillHeight) * 0.5;
     CGRect leftInCard = CGRectMake(sideInset, pillY, pillWidth, pillHeight);
     CGRect rightInCard = CGRectMake(sideInset + pillWidth + pillGap, pillY, pillWidth, pillHeight);
+    CGRect left = [card convertRect:leftInCard toView:host];
+    CGRect right = [card convertRect:rightInCard toView:host];
 
-    CGRect left = [card convertRect:leftInCard toView:container];
-    CGRect right = [card convertRect:rightInCard toView:container];
-
-    // The actions container should only hold the two rows; anything else in it
-    // is a separator or a decoration.
+    // Hide anything else the group used to show (separators / decorations).
     for (UIView *sibling in container.subviews) {
-        if (sibling == top || sibling == bottom) continue;
         if (![sibling ygl_isActionView] && YGLLayoutHasContent(sibling) == NO) sibling.hidden = YES;
     }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    // Width/x via frame (unconstrained, sticks); y via a pure translation
-    // transform so Auto Layout cannot pull the rows back to the bottom.
     top.transform = CGAffineTransformIdentity;
-    CGRect topFrame = top.frame;
-    CGRect topWanted = topFrame;
-    topWanted.origin.x = left.origin.x;
-    topWanted.size.width = left.size.width;
-    if (!CGRectEqualToRect(topFrame, topWanted)) top.frame = topWanted;
-    CGAffineTransform topShift = CGAffineTransformMakeTranslation(0, left.origin.y - topWanted.origin.y);
-    if (!CGAffineTransformEqualToTransform(top.transform, topShift)) top.transform = topShift;
-
     bottom.transform = CGAffineTransformIdentity;
-    CGRect bottomFrame = bottom.frame;
-    CGRect bottomWanted = bottomFrame;
-    bottomWanted.origin.x = right.origin.x;
-    bottomWanted.size.width = right.size.width;
-    if (!CGRectEqualToRect(bottomFrame, bottomWanted)) bottom.frame = bottomWanted;
-    CGAffineTransform bottomShift = CGAffineTransformMakeTranslation(0, right.origin.y - bottomWanted.origin.y);
-    if (!CGAffineTransformEqualToTransform(bottom.transform, bottomShift)) bottom.transform = bottomShift;
+    if (!CGRectEqualToRect(top.frame, left)) top.frame = left;
+    if (!CGRectEqualToRect(bottom.frame, right)) bottom.frame = right;
     [CATransaction commit];
 
     YGLStylePill(top, card, dark, scale);

@@ -56,8 +56,9 @@ Headers/
 4. 渲染结果读回 `CGImage` 贴到 `CALayer.contents`；Metal 不可用时退回 CoreImage，
    再不行退回系统 `UIVisualEffectView` 模糊。
 5. 按键：找到 `_UIAlertControllerActionView`，读 `_action.style` 判断是否 destructive，
-   设置胶囊底色（蓝 / 红）和白色文字；横向用 frame，纵向用平移 transform
-   （系统的约束不受影响，所以不会被拉回去）。
+   设置胶囊底色（蓝 / 红）和白色文字；再把两个 action view **从系统的 action group
+   里搬出来**，放进自己创建的普通 `UIView` 容器（不参与 Auto Layout），这样给它们设
+   frame 就不会再被系统布局拉回原位，点击仍走原生 action 逻辑。
 
 ## 构建
 
@@ -75,5 +76,5 @@ CI：`.github/workflows/build.yml`，push 到 `main` 自动构建，并先用
 
 ## 已知问题
 
-- 按键位置依赖系统 ActionView 的 frame/transform 行为，iOS 16.1 上仍需实机验证
+- 卡片加宽（328pt）依赖系统 width 约束，iOS 16.1 上仍可能保持默认 270pt，待实机验证
 - CoreImage 兜底路径在 SpringBoard 里可能拿不到软件渲染器（会再退到模糊兜底）
